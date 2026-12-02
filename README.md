@@ -322,6 +322,31 @@ zero).
 | `POST` | `/orgs/{id}/reputation` | Adjust org reputation by a delta (reward hook) |
 | `POST` | `/store/checkout` | Buy a cart (charges + grants; see above) |
 
+## Task completion log
+
+Each time a task ends on a game server (succeeded, failed or aborted), the
+server posts one record to `POST /tasks/completions`. Live task state stays
+on the game server; this is the history. Records are append-only and the API
+sets `completionId` and `completedAt` (unix seconds).
+
+| Field | Notes |
+| --- | --- |
+| `taskId`, `taskType`, `title` | `taskId` is required |
+| `outcome` | `succeeded`, `failed` or `aborted` |
+| `reason` | Why it failed or was aborted |
+| `orgId`, `requesterUid` | Org that took the contract and who requested it |
+| `participants` | `[{ uid, name }]` |
+| `payout` | `{ funds, reputation, equipment, supplies, weapons, vehicles, special }`; funds and items only on success, reputation is the success or failure rating |
+| `rewardApplied`, `rewardFailures` | Whether the org rewards applied cleanly (success only) |
+| `durationSeconds` | Task start to end |
+| `serverId`, `missionName`, `worldName` | Where it ran (`serverId` is the server name) |
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `POST` | `/tasks/completions` | Record a completion (201) |
+| `GET` | `/tasks/completions` | Newest first; `?orgId=`, `?taskId=`, `?outcome=`, `?limit=` (default 50, max 500) |
+| `GET` | `/tasks/completions/{id}` | One record by `completionId` |
+
 Without a database connection the player-data routes answer `503
 database unavailable` (SurrealDB errors answer `502`); `/health` is
 unaffected. Mutations go through the web UI / server bridge as JSON —
@@ -337,7 +362,7 @@ example for them.
 - [x] Thin the Arma extension down to a bridge: player data (actor, bank,
       garages, lockers, phones, orgs) persists only through the API
 - [ ] Auth for game servers and web UI clients
-- [ ] Contract completion log (task/CAD state itself stays per-mission in the
+- [x] Contract completion log (task/CAD state itself stays per-mission in the
       extension)
 - [x] Remove the extension's legacy SurrealDB migration path
 

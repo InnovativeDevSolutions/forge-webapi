@@ -11,6 +11,7 @@ mod cors;
 mod db;
 mod players;
 mod routes;
+mod tasks;
 
 use std::sync::Arc;
 
@@ -85,6 +86,11 @@ async fn main() -> Result<(), String> {
         .route("/cad/contracts/{id}/accept", post(cad::accept_contract))
         .route("/cad/contracts/{id}/decline", post(cad::decline_contract))
         .route("/cad/contracts/{id}/complete", post(cad::complete_contract))
+        .route(
+            "/tasks/completions",
+            get(tasks::list_completions).post(tasks::record_completion),
+        )
+        .route("/tasks/completions/{id}", get(tasks::get_completion))
         // Player data: bank
         .route(
             "/players/{uid}/bank",

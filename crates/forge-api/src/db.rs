@@ -54,6 +54,7 @@ const TABLES: &[&str] = &[
     "player_phone",
     "player_actor",
     "org",
+    "task_completion",
 ];
 
 /// Define every table the API uses, creating any that are missing.

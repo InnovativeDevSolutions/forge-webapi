@@ -54,6 +54,7 @@ async fn main() -> Result<(), String> {
                 config.surreal_namespace,
                 config.surreal_database
             );
+            db::spawn_reauth(db.clone(), config.clone());
             Some(Arc::new(db))
         }
         Err(err) => {

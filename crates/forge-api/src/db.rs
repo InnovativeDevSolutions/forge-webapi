@@ -21,6 +21,14 @@ pub type Db = Surreal<Client>;
 const CONNECT_ATTEMPTS: usize = 5;
 const RETRY_DELAY: Duration = Duration::from_secs(2);
 
+/// How often to sign in again. SurrealDB root sign-in tokens expire after
+/// one hour by default, and the HTTP client keeps sending the token it got at
+/// startup, so without this every request fails with 401 Unauthorized once
+/// the API has been up for an hour.
+const REAUTH_INTERVAL: Duration = Duration::from_secs(30 * 60);
+/// Wait before retrying a failed re-sign-in (SurrealDB restarting, etc.).
+const REAUTH_RETRY_DELAY: Duration = Duration::from_secs(30);
+
 /// Tables the API persists records to.
 ///
 /// A fresh SurrealDB — exactly what a first `docker compose up` creates —
@@ -95,11 +103,36 @@ pub async fn connect(config: &Config) -> Result<Db, String> {
     ))
 }
 
-async fn try_connect(config: &Config) -> Result<Db, String> {
-    let db = Surreal::new::<Http>(config.surreal_endpoint.as_str())
-        .await
-        .map_err(|err| err.to_string())?;
+/// Keep the client's SurrealDB session valid for the life of the process.
+///
+/// Signs in again every `REAUTH_INTERVAL`, well inside the token lifetime.
+/// `signin` on the shared client replaces the token used by every clone, so
+/// handlers need no changes. A failed attempt is retried after
+/// `REAUTH_RETRY_DELAY` rather than waiting a full interval.
+pub fn spawn_reauth(db: Db, config: Config) {
+    tokio::spawn(async move {
+        let mut delay = REAUTH_INTERVAL;
+        loop {
+            sleep(delay).await;
+            match sign_in(&db, &config).await {
+                Ok(()) => {
+                    tracing::debug!("SurrealDB session refreshed");
+                    delay = REAUTH_INTERVAL;
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        "SurrealDB re-sign-in failed: {err}; retrying in {}s",
+                        REAUTH_RETRY_DELAY.as_secs()
+                    );
+                    delay = REAUTH_RETRY_DELAY;
+                }
+            }
+        }
+    });
+}
 
+/// Sign in as root and select the namespace/database.
+async fn sign_in(db: &Db, config: &Config) -> Result<(), String> {
     db.signin(Root {
         username: config.surreal_user.clone(),
         password: config.surreal_password.clone(),
@@ -111,6 +144,16 @@ async fn try_connect(config: &Config) -> Result<Db, String> {
         .use_db(config.surreal_database.as_str())
         .await
         .map_err(|err| err.to_string())?;
+
+    Ok(())
+}
+
+async fn try_connect(config: &Config) -> Result<Db, String> {
+    let db = Surreal::new::<Http>(config.surreal_endpoint.as_str())
+        .await
+        .map_err(|err| err.to_string())?;
+
+    sign_in(&db, config).await?;
 
     ensure_tables(&db).await?;
 

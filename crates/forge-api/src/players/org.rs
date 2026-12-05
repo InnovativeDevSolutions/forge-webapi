@@ -595,13 +595,18 @@ pub async fn register_org(
         members: HashMap::new(),
         pending_invites: HashMap::new(),
     };
-    org.members.insert(
-        requester_uid.clone(),
-        MemberSummary {
-            uid: requester_uid.clone(),
-            name: display_name(&body.requester_name),
-        },
-    );
+    // The requester becomes the first member, unless it is the server: the
+    // Arma server registers the `default` org with owner "server", which is
+    // not a player and would show on the roster as an "Unknown" member.
+    if !requester_uid.eq_ignore_ascii_case("server") {
+        org.members.insert(
+            requester_uid.clone(),
+            MemberSummary {
+                uid: requester_uid.clone(),
+                name: display_name(&body.requester_name),
+            },
+        );
+    }
     org.validate().map_err(|error| {
         err(
             StatusCode::BAD_REQUEST,

@@ -5,13 +5,13 @@
 //! state lives in SurrealDB; this process is stateless.
 
 mod cad;
+mod common;
 mod config;
 mod cors;
 mod db;
 mod players;
 mod routes;
-
-use std::sync::Arc;
+mod tasks;
 
 use axum::{
     routing::{get, post, put},
@@ -21,15 +21,16 @@ use tower_http::trace::TraceLayer;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 use config::Config;
-use db::Db;
+use db::SharedDb;
 
 /// Shared state handed to every route handler.
 #[derive(Clone)]
 pub struct AppState {
-    /// SurrealDB client. `None` when the database could not be reached at
-    /// startup — the API still serves /health so the container stays
-    /// observable; the CAD persistence routes answer 503 while it is `None`.
-    pub db: Option<Arc<Db>>,
+    /// SurrealDB client, swapped by the supervisor when the session breaks.
+    /// `None` when the database could not be reached at startup — the API
+    /// still serves /health so the container stays observable; the
+    /// persistence routes answer 503 while it is `None`.
+    pub db: Option<SharedDb>,
 }
 
 #[tokio::main]
@@ -53,7 +54,8 @@ async fn main() -> Result<(), String> {
                 config.surreal_namespace,
                 config.surreal_database
             );
-            Some(Arc::new(db))
+            db::spawn_supervisor(db.clone(), config.clone());
+            Some(db)
         }
         Err(err) => {
             tracing::warn!(
@@ -83,6 +85,11 @@ async fn main() -> Result<(), String> {
         .route("/cad/contracts/{id}/accept", post(cad::accept_contract))
         .route("/cad/contracts/{id}/decline", post(cad::decline_contract))
         .route("/cad/contracts/{id}/complete", post(cad::complete_contract))
+        .route(
+            "/tasks/completions",
+            get(tasks::list_completions).post(tasks::record_completion),
+        )
+        .route("/tasks/completions/{id}", get(tasks::get_completion))
         // Player data: bank
         .route(
             "/players/{uid}/bank",

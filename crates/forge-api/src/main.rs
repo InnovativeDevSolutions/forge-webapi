@@ -13,8 +13,6 @@ mod players;
 mod routes;
 mod tasks;
 
-use std::sync::Arc;
-
 use axum::{
     routing::{get, post, put},
     Router,
@@ -23,15 +21,16 @@ use tower_http::trace::TraceLayer;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 use config::Config;
-use db::Db;
+use db::SharedDb;
 
 /// Shared state handed to every route handler.
 #[derive(Clone)]
 pub struct AppState {
-    /// SurrealDB client. `None` when the database could not be reached at
-    /// startup — the API still serves /health so the container stays
-    /// observable; the CAD persistence routes answer 503 while it is `None`.
-    pub db: Option<Arc<Db>>,
+    /// SurrealDB client, swapped by the supervisor when the session breaks.
+    /// `None` when the database could not be reached at startup — the API
+    /// still serves /health so the container stays observable; the
+    /// persistence routes answer 503 while it is `None`.
+    pub db: Option<SharedDb>,
 }
 
 #[tokio::main]
@@ -55,8 +54,8 @@ async fn main() -> Result<(), String> {
                 config.surreal_namespace,
                 config.surreal_database
             );
-            db::spawn_reauth(db.clone(), config.clone());
-            Some(Arc::new(db))
+            db::spawn_supervisor(db.clone(), config.clone());
+            Some(db)
         }
         Err(err) => {
             tracing::warn!(

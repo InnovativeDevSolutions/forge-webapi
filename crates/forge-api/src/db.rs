@@ -6,12 +6,13 @@
 //! retries a few times at startup so `docker compose up` works even if
 //! SurrealDB is still booting.
 
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use surrealdb::engine::remote::http::{Client, Http};
 use surrealdb::opt::auth::Root;
 use surrealdb::Surreal;
-use tokio::time::sleep;
+use tokio::time::{sleep, timeout, Instant};
 
 use crate::config::Config;
 
@@ -21,13 +22,36 @@ pub type Db = Surreal<Client>;
 const CONNECT_ATTEMPTS: usize = 5;
 const RETRY_DELAY: Duration = Duration::from_secs(2);
 
-/// How often to sign in again. SurrealDB root sign-in tokens expire after
-/// one hour by default, and the HTTP client keeps sending the token it got at
-/// startup, so without this every request fails with 401 Unauthorized once
-/// the API has been up for an hour.
-const REAUTH_INTERVAL: Duration = Duration::from_secs(30 * 60);
-/// Wait before retrying a failed re-sign-in (SurrealDB restarting, etc.).
-const REAUTH_RETRY_DELAY: Duration = Duration::from_secs(30);
+/// How often to replace the client with a freshly signed-in one. SurrealDB
+/// root tokens expire after one hour by default, so this stays well inside
+/// that.
+const REFRESH_INTERVAL: Duration = Duration::from_secs(30 * 60);
+/// How often to check that the current client still works.
+const HEALTH_INTERVAL: Duration = Duration::from_secs(30);
+/// Upper bound for one health check or reconnect, so a hung request can't
+/// stall the supervisor.
+const SUPERVISOR_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The client every handler uses, swappable at runtime. Handlers take a
+/// snapshot (`current`) per request; the supervisor swaps in a new client
+/// when the session breaks.
+#[derive(Clone)]
+pub struct SharedDb(Arc<RwLock<Arc<Db>>>);
+
+impl SharedDb {
+    fn new(db: Db) -> Self {
+        Self(Arc::new(RwLock::new(Arc::new(db))))
+    }
+
+    /// The client to use for this request.
+    pub fn current(&self) -> Arc<Db> {
+        Arc::clone(&self.0.read().unwrap_or_else(|poisoned| poisoned.into_inner()))
+    }
+
+    fn replace(&self, db: Db) {
+        *self.0.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = Arc::new(db);
+    }
+}
 
 /// Tables the API persists records to.
 ///
@@ -79,12 +103,12 @@ async fn ensure_tables(db: &Db) -> Result<(), String> {
 }
 
 /// Connect to SurrealDB, retrying a few times. Returns the ready client.
-pub async fn connect(config: &Config) -> Result<Db, String> {
+pub async fn connect(config: &Config) -> Result<SharedDb, String> {
     let mut last_error = String::new();
 
     for attempt in 1..=CONNECT_ATTEMPTS {
         match try_connect(config).await {
-            Ok(db) => return Ok(db),
+            Ok(db) => return Ok(SharedDb::new(db)),
             Err(err) => {
                 last_error = err;
                 if attempt < CONNECT_ATTEMPTS {
@@ -104,32 +128,62 @@ pub async fn connect(config: &Config) -> Result<Db, String> {
     ))
 }
 
-/// Keep the client's SurrealDB session valid for the life of the process.
+/// Keep the API's SurrealDB session working for the life of the process.
 ///
-/// Signs in again every `REAUTH_INTERVAL`, well inside the token lifetime.
-/// `signin` on the shared client replaces the token used by every clone, so
-/// handlers need no changes. A failed attempt is retried after
-/// `REAUTH_RETRY_DELAY` rather than waiting a full interval.
-pub fn spawn_reauth(db: Db, config: Config) {
+/// Signing in again on the existing client was not enough: after SurrealDB
+/// restarted (or the session otherwise broke) every request kept failing with
+/// 401 Unauthorized for days, and only a fresh client recovered. So the
+/// supervisor:
+/// - checks the current client every `HEALTH_INTERVAL`, and on any failure
+///   connects a new client and swaps it in;
+/// - swaps in a new client every `REFRESH_INTERVAL` anyway, before the root
+///   token can expire.
+///
+/// A failed reconnect keeps the old client and is retried on the next tick.
+pub fn spawn_supervisor(shared: SharedDb, config: Config) {
     tokio::spawn(async move {
-        let mut delay = REAUTH_INTERVAL;
+        let mut last_refresh = Instant::now();
         loop {
-            sleep(delay).await;
-            match sign_in(&db, &config).await {
-                Ok(()) => {
-                    tracing::debug!("SurrealDB session refreshed");
-                    delay = REAUTH_INTERVAL;
+            sleep(HEALTH_INTERVAL).await;
+
+            let reason = match health_check(&shared.current()).await {
+                Err(err) => Some(format!("health check failed: {err}")),
+                Ok(()) if last_refresh.elapsed() >= REFRESH_INTERVAL => None,
+                Ok(()) => continue,
+            };
+
+            match timeout(SUPERVISOR_TIMEOUT, try_connect(&config)).await {
+                Ok(Ok(db)) => {
+                    shared.replace(db);
+                    last_refresh = Instant::now();
+                    match reason {
+                        Some(reason) => tracing::warn!(
+                            "SurrealDB session lost ({reason}); reconnected with a new client"
+                        ),
+                        None => tracing::debug!("SurrealDB client refreshed"),
+                    }
                 }
-                Err(err) => {
-                    tracing::warn!(
-                        "SurrealDB re-sign-in failed: {err}; retrying in {}s",
-                        REAUTH_RETRY_DELAY.as_secs()
-                    );
-                    delay = REAUTH_RETRY_DELAY;
-                }
+                Ok(Err(err)) => tracing::warn!(
+                    "SurrealDB reconnect failed: {err}; retrying in {}s",
+                    HEALTH_INTERVAL.as_secs()
+                ),
+                Err(_) => tracing::warn!(
+                    "SurrealDB reconnect timed out; retrying in {}s",
+                    HEALTH_INTERVAL.as_secs()
+                ),
             }
         }
     });
+}
+
+/// A trivial authenticated query: fails once the session stops working.
+async fn health_check(db: &Db) -> Result<(), String> {
+    let response = timeout(SUPERVISOR_TIMEOUT, db.query("RETURN 1"))
+        .await
+        .map_err(|_| "timed out".to_string())?
+        .map_err(|err| err.to_string())?;
+    response.check().map_err(|err| err.to_string())?;
+    Ok(())
 }
 
 /// Sign in as root and select the namespace/database.

@@ -41,7 +41,7 @@ pub fn now_unix_f64() -> f64 {
 /// `/health` reporting `database: "unavailable"`).
 pub async fn db_or_503(state: &AppState) -> Result<Arc<Db>, (StatusCode, Json<Value>)> {
     match &state.db {
-        Some(db) => Ok(Arc::clone(db)),
+        Some(db) => Ok(db.current()),
         None => Err(err(
             StatusCode::SERVICE_UNAVAILABLE,
             "database unavailable: SurrealDB is not connected",

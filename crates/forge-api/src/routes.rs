@@ -11,7 +11,7 @@ use crate::AppState;
 /// whether the SurrealDB connection is live; the CAD persistence routes
 /// return 503 while it is `unavailable`.
 pub async fn health(State(state): State<AppState>) -> Json<Value> {
-    let database = if state.db.is_some() {
+    let database = if state.db.current().is_some() {
         "connected"
     } else {
         "unavailable"

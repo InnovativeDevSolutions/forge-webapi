@@ -13,7 +13,13 @@ mod players;
 mod routes;
 mod tasks;
 
+use std::time::Duration;
+
 use axum::{
+    extract::Request,
+    http::StatusCode,
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
     routing::{get, post, put},
     Router,
 };
@@ -27,10 +33,33 @@ use db::SharedDb;
 #[derive(Clone)]
 pub struct AppState {
     /// SurrealDB client, swapped by the supervisor when the session breaks.
-    /// `None` when the database could not be reached at startup — the API
-    /// still serves /health so the container stays observable; the
-    /// persistence routes answer 503 while it is `None`.
-    pub db: Option<SharedDb>,
+    /// Empty while the database has not been reached yet — the API still
+    /// serves /health so the container stays observable, the persistence
+    /// routes answer 503, and the supervisor keeps trying to connect.
+    pub db: SharedDb,
+}
+
+/// Longest a request may take, all of its SurrealDB queries included. Kept
+/// under the Arma extension's default HTTP timeout (10 s) so the extension
+/// gets a clear 504 instead of timing out itself.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// Answer 504 when a handler runs past `REQUEST_TIMEOUT` (for example a
+/// SurrealDB query that never returns). A write that was already sent may
+/// still land after the 504; the extension's writes replace whole records,
+/// so retrying them is safe.
+async fn request_timeout(request: Request, next: Next) -> Response {
+    match tokio::time::timeout(REQUEST_TIMEOUT, next.run(request)).await {
+        Ok(response) => response,
+        Err(_) => common::err(
+            StatusCode::GATEWAY_TIMEOUT,
+            format!(
+                "request timed out after {}s waiting for SurrealDB",
+                REQUEST_TIMEOUT.as_secs()
+            ),
+        )
+        .into_response(),
+    }
 }
 
 #[tokio::main]
@@ -54,16 +83,16 @@ async fn main() -> Result<(), String> {
                 config.surreal_namespace,
                 config.surreal_database
             );
-            db::spawn_supervisor(db.clone(), config.clone());
-            Some(db)
+            db
         }
         Err(err) => {
             tracing::warn!(
-                "Starting without a database connection: {err}. /health will report database=unavailable."
+                "Starting without a database connection: {err}. /health reports database=unavailable until a background reconnect succeeds."
             );
-            None
+            SharedDb::empty()
         }
     };
+    db::spawn_supervisor(db.clone(), config.clone());
 
     let state = AppState { db };
 
@@ -286,6 +315,7 @@ async fn main() -> Result<(), String> {
         )
         // Player data: store
         .route("/store/checkout", post(players::store::checkout))
+        .layer(middleware::from_fn(request_timeout))
         .layer(cors::arma_cors_layer())
         .layer(TraceLayer::new_for_http())
         .with_state(state);

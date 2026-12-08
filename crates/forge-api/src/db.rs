@@ -1,10 +1,9 @@
 //! SurrealDB client setup.
 //!
-//! Mirrors the connection flow of the Forge Arma extension
-//! (`arma/server/extension/src/surreal.rs` in InnovativeDevSolutions/forge):
-//! connect over HTTP, sign in, then select the namespace/database. The API
-//! retries a few times at startup so `docker compose up` works even if
-//! SurrealDB is still booting.
+//! Connect over HTTP, sign in, select the namespace/database, then make sure
+//! the tables exist. Startup tries a few times so `docker compose up` works
+//! even if SurrealDB is still booting; if every attempt fails the API starts
+//! without a client and the supervisor keeps trying in the background.
 
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
@@ -28,28 +27,40 @@ const RETRY_DELAY: Duration = Duration::from_secs(2);
 const REFRESH_INTERVAL: Duration = Duration::from_secs(30 * 60);
 /// How often to check that the current client still works.
 const HEALTH_INTERVAL: Duration = Duration::from_secs(30);
-/// Upper bound for one health check or reconnect, so a hung request can't
-/// stall the supervisor.
-const SUPERVISOR_TIMEOUT: Duration = Duration::from_secs(10);
+/// How soon to try again while there is no working client (never connected,
+/// or the last reconnect failed).
+const RECONNECT_INTERVAL: Duration = Duration::from_secs(5);
+/// Upper bound for one connect attempt or health check, so a hung request
+/// can't stall startup or the supervisor.
+const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The client every handler uses, swappable at runtime. Handlers take a
 /// snapshot (`current`) per request; the supervisor swaps in a new client
-/// when the session breaks.
+/// when the session breaks. Empty until the first successful connect.
 #[derive(Clone)]
-pub struct SharedDb(Arc<RwLock<Arc<Db>>>);
+pub struct SharedDb(Arc<RwLock<Option<Arc<Db>>>>);
 
 impl SharedDb {
-    fn new(db: Db) -> Self {
-        Self(Arc::new(RwLock::new(Arc::new(db))))
+    /// A handle with no client yet; persistence routes answer 503 until the
+    /// supervisor connects one.
+    pub fn empty() -> Self {
+        Self(Arc::new(RwLock::new(None)))
     }
 
-    /// The client to use for this request.
-    pub fn current(&self) -> Arc<Db> {
-        Arc::clone(&self.0.read().unwrap_or_else(|poisoned| poisoned.into_inner()))
+    fn new(db: Db) -> Self {
+        Self(Arc::new(RwLock::new(Some(Arc::new(db)))))
+    }
+
+    /// The client to use for this request, if connected.
+    pub fn current(&self) -> Option<Arc<Db>> {
+        self.0
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 
     fn replace(&self, db: Db) {
-        *self.0.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = Arc::new(db);
+        *self.0.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::new(db));
     }
 }
 
@@ -107,7 +118,7 @@ pub async fn connect(config: &Config) -> Result<SharedDb, String> {
     let mut last_error = String::new();
 
     for attempt in 1..=CONNECT_ATTEMPTS {
-        match try_connect(config).await {
+        match try_connect_bounded(config).await {
             Ok(db) => return Ok(SharedDb::new(db)),
             Err(err) => {
                 last_error = err;
@@ -137,40 +148,63 @@ pub async fn connect(config: &Config) -> Result<SharedDb, String> {
 /// - checks the current client every `HEALTH_INTERVAL`, and on any failure
 ///   connects a new client and swaps it in;
 /// - swaps in a new client every `REFRESH_INTERVAL` anyway, before the root
-///   token can expire.
+///   token can expire;
+/// - if startup never connected, keeps trying every `RECONNECT_INTERVAL`
+///   until SurrealDB is reachable, so a database that comes up late (or after
+///   a host reboot) no longer leaves the API answering 503 until restarted.
 ///
-/// A failed reconnect keeps the old client and is retried on the next tick.
+/// A failed reconnect keeps the old client (if any) and is retried after
+/// `RECONNECT_INTERVAL`.
 pub fn spawn_supervisor(shared: SharedDb, config: Config) {
     tokio::spawn(async move {
         let mut last_refresh = Instant::now();
+        let mut failing = shared.current().is_none();
         loop {
-            sleep(HEALTH_INTERVAL).await;
+            sleep(if failing {
+                RECONNECT_INTERVAL
+            } else {
+                HEALTH_INTERVAL
+            })
+            .await;
 
-            let reason = match health_check(&shared.current()).await {
-                Err(err) => Some(format!("health check failed: {err}")),
-                Ok(()) if last_refresh.elapsed() >= REFRESH_INTERVAL => None,
-                Ok(()) => continue,
+            let reason = match shared.current() {
+                None => Some("not connected yet".to_string()),
+                Some(db) => match health_check(&db).await {
+                    Err(err) => Some(format!("health check failed: {err}")),
+                    Ok(()) if last_refresh.elapsed() >= REFRESH_INTERVAL => None,
+                    Ok(()) => {
+                        failing = false;
+                        continue;
+                    }
+                },
             };
 
-            match timeout(SUPERVISOR_TIMEOUT, try_connect(&config)).await {
-                Ok(Ok(db)) => {
+            match try_connect_bounded(&config).await {
+                Ok(db) => {
+                    let first = shared.current().is_none();
                     shared.replace(db);
                     last_refresh = Instant::now();
+                    failing = false;
                     match reason {
+                        Some(_) if first => tracing::info!(
+                            "Connected to SurrealDB at {} (namespace '{}', database '{}')",
+                            config.surreal_endpoint,
+                            config.surreal_namespace,
+                            config.surreal_database
+                        ),
                         Some(reason) => tracing::warn!(
                             "SurrealDB session lost ({reason}); reconnected with a new client"
                         ),
                         None => tracing::debug!("SurrealDB client refreshed"),
                     }
                 }
-                Ok(Err(err)) => tracing::warn!(
-                    "SurrealDB reconnect failed: {err}; retrying in {}s",
-                    HEALTH_INTERVAL.as_secs()
-                ),
-                Err(_) => tracing::warn!(
-                    "SurrealDB reconnect timed out; retrying in {}s",
-                    HEALTH_INTERVAL.as_secs()
-                ),
+                Err(err) => {
+                    failing = true;
+                    tracing::warn!(
+                        "SurrealDB reconnect failed: {err}; retrying in {}s",
+                        RECONNECT_INTERVAL.as_secs()
+                    );
+                }
             }
         }
     });
@@ -178,7 +212,7 @@ pub fn spawn_supervisor(shared: SharedDb, config: Config) {
 
 /// A trivial authenticated query: fails once the session stops working.
 async fn health_check(db: &Db) -> Result<(), String> {
-    let response = timeout(SUPERVISOR_TIMEOUT, db.query("RETURN 1"))
+    let response = timeout(ATTEMPT_TIMEOUT, db.query("RETURN 1"))
         .await
         .map_err(|_| "timed out".to_string())?
         .map_err(|err| err.to_string())?;
@@ -201,6 +235,14 @@ async fn sign_in(db: &Db, config: &Config) -> Result<(), String> {
         .map_err(|err| err.to_string())?;
 
     Ok(())
+}
+
+/// One connect attempt, given up after `ATTEMPT_TIMEOUT` so a SurrealDB that
+/// accepts the TCP connection but never answers can't hang the caller.
+async fn try_connect_bounded(config: &Config) -> Result<Db, String> {
+    timeout(ATTEMPT_TIMEOUT, try_connect(config))
+        .await
+        .map_err(|_| format!("timed out after {}s", ATTEMPT_TIMEOUT.as_secs()))?
 }
 
 async fn try_connect(config: &Config) -> Result<Db, String> {

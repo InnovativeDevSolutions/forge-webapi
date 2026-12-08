@@ -40,13 +40,12 @@ pub fn now_unix_f64() -> f64 {
 /// API is running without SurrealDB (same degraded-mode pattern as
 /// `/health` reporting `database: "unavailable"`).
 pub async fn db_or_503(state: &AppState) -> Result<Arc<Db>, (StatusCode, Json<Value>)> {
-    match &state.db {
-        Some(db) => Ok(db.current()),
-        None => Err(err(
+    state.db.current().ok_or_else(|| {
+        err(
             StatusCode::SERVICE_UNAVAILABLE,
             "database unavailable: SurrealDB is not connected",
-        )),
-    }
+        )
+    })
 }
 
 /// A SurrealDB failure, answered as 502.

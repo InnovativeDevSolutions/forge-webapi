@@ -50,6 +50,12 @@ cargo run -p forge-api
 
 **Security note:** the original Forge extension shipped `root`/`root` as SurrealDB defaults. This API deliberately has no password default — it refuses to start without `SURREAL_PASSWORD`. Set a long random password in `.env` (`.env` is gitignored; never commit it).
 
+### Database connection and timeouts
+
+- **Startup:** the API tries SurrealDB 5 times (each attempt capped at 10 s). If none succeeds it still starts listening, `/health` reports `"database":"unavailable"`, persistence routes answer `503`, and it keeps reconnecting every 5 s in the background. No restart is needed once SurrealDB is up.
+- **While running:** the connection is checked every 30 s and replaced on failure, and refreshed every 30 min before the root token expires.
+- **Requests:** a request that takes longer than 8 s in total (all of its SurrealDB queries included) answers `504`. This stays under the Arma extension's 10 s HTTP timeout (`[api] timeout_ms`), so the game server sees a clear error instead of its own timeout.
+
 ## Arma 3 / CORS
 
 Arma 3's `webRequest` forces the `Origin` header to start with `arma://` (the `"origin"` key in the SQF request hashmap, e.g. `"forge"` → `Origin: arma://forge`) and sends a CORS preflight (`OPTIONS`) before every request. A wildcard `Access-Control-Allow-Origin: *` does not satisfy that, so the API echoes back the exact `arma://*` Origin it receives and answers preflights for `GET`/`POST`/`PUT`/`DELETE`/`OPTIONS`. See `crates/forge-api/src/cors.rs` and the example in `examples/sqf/webrequest_health.sqf`.

@@ -54,6 +54,8 @@ cargo run -p forge-api
 
 - **Startup:** the API tries SurrealDB 5 times (each attempt capped at 10 s). If none succeeds it still starts listening, `/health` reports `"database":"unavailable"`, persistence routes answer `503`, and it keeps reconnecting every 5 s in the background. No restart is needed once SurrealDB is up.
 - **While running:** the connection is checked every 30 s and replaced on failure, and refreshed every 30 min before the root token expires.
+- **`/health`:** always answers `200` while the API process is up. Its `database` field comes from a real `RETURN 1` query capped at 2 s: `connected`, or `unavailable` with an `error` explaining why.
+- **Docker:** both services have healthchecks and `restart: unless-stopped`, and the API waits for SurrealDB to report healthy before it starts. The API's healthcheck is liveness only, so it stays healthy while SurrealDB is down.
 - **Requests:** a request that takes longer than 8 s in total (all of its SurrealDB queries included) answers `504`. This stays under the Arma extension's 10 s HTTP timeout (`[api] timeout_ms`), so the game server sees a clear error instead of its own timeout.
 
 ## Arma 3 / CORS

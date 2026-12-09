@@ -210,11 +210,17 @@ pub fn spawn_supervisor(shared: SharedDb, config: Config) {
     });
 }
 
-/// A trivial authenticated query: fails once the session stops working.
+/// The supervisor's check: `ping` with the full attempt timeout.
 async fn health_check(db: &Db) -> Result<(), String> {
-    let response = timeout(ATTEMPT_TIMEOUT, db.query("RETURN 1"))
+    ping(db, ATTEMPT_TIMEOUT).await
+}
+
+/// A trivial authenticated query, given up after `limit`: fails once the
+/// session stops working or SurrealDB stops answering.
+pub async fn ping(db: &Db, limit: Duration) -> Result<(), String> {
+    let response = timeout(limit, db.query("RETURN 1"))
         .await
-        .map_err(|_| "timed out".to_string())?
+        .map_err(|_| format!("timed out after {}ms", limit.as_millis()))?
         .map_err(|err| err.to_string())?;
     response.check().map_err(|err| err.to_string())?;
     Ok(())

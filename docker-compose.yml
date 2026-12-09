@@ -25,6 +25,14 @@ services:
       - "127.0.0.1:8000:8000"
     volumes:
       - surrealdb-data:/data
+    # The image has no shell or curl; the surreal binary checks itself.
+    healthcheck:
+      test: ["CMD", "/surreal", "is-ready", "--endpoint", "http://localhost:8000"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
     networks:
       - forge-net
 
@@ -43,8 +51,20 @@ services:
       FORGE_API_BIND: 0.0.0.0:8080
     ports:
       - "8080:8080"
+    # Wait for SurrealDB to answer before starting. The API also keeps
+    # reconnecting on its own, so this only avoids noisy startup retries.
     depends_on:
-      - surrealdb
+      surrealdb:
+        condition: service_healthy
+    # Liveness only: /health answers 200 while the API process is up, even
+    # when SurrealDB is down (its "database" field reports that).
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8080/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
     networks:
       - forge-net
 

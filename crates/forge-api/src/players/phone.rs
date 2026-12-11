@@ -173,7 +173,19 @@ fn validate_send_target(
             format!("Field Commander cannot receive player {kind}."),
         ));
     }
+    if is_system_uid(to_uid) {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            format!("System senders cannot receive {kind}."),
+        ));
+    }
     Ok(())
+}
+
+/// Senders that are not players (`system:<name>`, such as an organization
+/// or dispatch): they have no phone, so no copy of their mail is kept.
+fn is_system_uid(uid: &str) -> bool {
+    uid.starts_with("system:")
 }
 
 fn sequence_id(prefix: &str, from_uid: &str, to_uid: &str) -> String {
@@ -573,7 +585,7 @@ pub async fn send_email(
         receiver.emails.push(record.clone());
         save_phone(&db, &receiver).await?;
     }
-    if from_uid != to_uid {
+    if from_uid != to_uid && !is_system_uid(&from_uid) {
         let mut sender = load_phone(&db, &from_uid).await?;
         if !sender.emails.iter().any(|e| e.id == id) {
             let mut sender_copy = record.clone();

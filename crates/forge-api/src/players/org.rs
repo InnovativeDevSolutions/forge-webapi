@@ -42,6 +42,9 @@
 //!   `applyRatingOutcome`): a successful contract adds the rating delta
 //!   to the owning org's reputation. Reputation is clamped at zero
 //!   (the original's `Org::validate` rejects negative reputation).
+//! - `standings` holds the org's standing with each faction (`WEST`,
+//!   `EAST`, `GUER`, `CIV`), clamped to -100..=100 on save. The Arma
+//!   server owns the rules for changing it and saves the whole record.
 //!
 //! JSON uses camelCase (`creditLines`, `pendingInvites`, …), matching
 //! the rest of this API; the original's `orgID` serializes here as
@@ -205,6 +208,11 @@ pub struct OrgRecord {
     pub funds: f64,
     #[serde(default)]
     pub reputation: i64,
+    /// Standing with each faction (`WEST`, `EAST`, `GUER`, `CIV`), kept
+    /// between `-STANDING_LIMIT` and `STANDING_LIMIT`. Missing factions
+    /// are neutral (0).
+    #[serde(default)]
+    pub standings: HashMap<String, i64>,
     #[serde(default)]
     pub credit_lines: HashMap<String, CreditLineSummary>,
     #[serde(default)]
@@ -422,6 +430,16 @@ pub struct InvitesQuery {
 // Helpers
 // ---------------------------------------------------------------------------
 
+/// Faction standings run from -100 (hated) to 100 (trusted).
+pub const STANDING_LIMIT: i64 = 100;
+
+fn clamp_standings(standings: &mut HashMap<String, i64>) {
+    standings.retain(|faction, _| !faction.trim().is_empty());
+    for value in standings.values_mut() {
+        *value = (*value).clamp(-STANDING_LIMIT, STANDING_LIMIT);
+    }
+}
+
 async fn load_org(db: &super::Db, org_id: &str) -> Result<OrgRecord, (StatusCode, Json<Value>)> {
     load_by_field(db, ORG_TABLE, "orgId", org_id, "Organization").await
 }
@@ -464,6 +482,7 @@ fn org_patch(org: &OrgRecord, fields: &[&str]) -> Result<HashMap<String, Value>,
             "name" => json!(org.name),
             "funds" => json!(org.funds),
             "reputation" => json!(org.reputation),
+            "standings" => json!(org.standings),
             "credit_lines" => serde_json::to_value(&org.credit_lines)
                 .map_err(|error| format!("Failed to serialize org credit lines: {error}"))?,
             "assets" => serde_json::to_value(&org.assets)
@@ -513,6 +532,7 @@ async fn load_or_create_default_org(
         name: "Default".to_string(),
         funds: 0.0,
         reputation: 0,
+        standings: HashMap::new(),
         credit_lines: HashMap::new(),
         assets: HashMap::new(),
         fleet: HashMap::new(),
@@ -589,6 +609,7 @@ pub async fn register_org(
         name: body.org_name.clone(),
         funds: 0.0,
         reputation: 0,
+        standings: HashMap::new(),
         credit_lines: HashMap::new(),
         assets: HashMap::new(),
         fleet: HashMap::new(),
@@ -679,6 +700,7 @@ pub async fn replace_org(
         ));
     }
     body.funds = round_currency(body.funds);
+    clamp_standings(&mut body.standings);
     for credit_line in body.credit_lines.values_mut() {
         credit_line.normalize();
     }

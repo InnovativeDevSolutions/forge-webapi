@@ -10,6 +10,11 @@
 //!
 //! The original's rules, mirrored here:
 //!
+//! - The org **owner is separate from members**: the owner is its own
+//!   role and never a row in the members map (Jacob, Dec 26, 2026).
+//!   Registering an org does not add the owner as a member, and
+//!   ensure-member skips the owner. The owner still gets payroll and
+//!   can hold a credit line; those key off UID, not membership.
 //! - Every player starts in the **`default`** organization. Registering
 //!   a new org moves the requester out of `default`; leaving an org
 //!   moves them back into `default`; disbanding moves every member into
@@ -289,6 +294,9 @@ pub struct RegisterOrgBody {
     pub org_name: String,
     pub requester_uid: String,
     #[serde(default)]
+    // Kept for request compatibility; the owner is no longer added
+    // to the roster, so the name is not stored.
+    #[allow(dead_code)]
     pub requester_name: String,
     #[serde(default)]
     pub existing_org_id: String,
@@ -465,6 +473,13 @@ fn can_manage_treasury(
 
 fn resolve_member_uids(org: &OrgRecord, requester_uid: Option<&str>) -> Vec<String> {
     let mut member_uids: Vec<String> = org.members.keys().cloned().collect();
+    // The owner is not a member, but still receives org syncs/payroll.
+    if !org.owner.trim().is_empty()
+        && !org.owner.eq_ignore_ascii_case("server")
+        && !member_uids.iter().any(|member_uid| member_uid == &org.owner)
+    {
+        member_uids.push(org.owner.clone());
+    }
     if let Some(uid) = requester_uid {
         if !uid.is_empty() && !member_uids.iter().any(|member_uid| member_uid == uid) {
             member_uids.push(uid.to_string());
@@ -556,7 +571,8 @@ fn display_name(name: &str) -> String {
 
 /// POST /orgs — register an organization (original
 /// `OrgHotStateService::register_org`). The requester becomes the owner
-/// and first member; a requester coming from the default org is removed
+/// — separate from members, so they are not added to the roster; a
+/// requester coming from the default org is removed
 /// from it. 409 when an org with that id already exists.
 pub async fn register_org(
     State(state): State<AppState>,
@@ -602,7 +618,7 @@ pub async fn register_org(
         ));
     }
 
-    let mut org = OrgRecord {
+    let org = OrgRecord {
         id: None,
         org_id: org_id.clone(),
         owner: requester_uid.clone(),
@@ -616,18 +632,8 @@ pub async fn register_org(
         members: HashMap::new(),
         pending_invites: HashMap::new(),
     };
-    // The requester becomes the first member, unless it is the server: the
-    // Arma server registers the `default` org with owner "server", which is
-    // not a player and would show on the roster as an "Unknown" member.
-    if !requester_uid.eq_ignore_ascii_case("server") {
-        org.members.insert(
-            requester_uid.clone(),
-            MemberSummary {
-                uid: requester_uid.clone(),
-                name: display_name(&body.requester_name),
-            },
-        );
-    }
+    // The owner is separate from members (Dec 26, 2026): never added to
+    // the roster, whether a player or the "server" pseudo-owner.
     org.validate().map_err(|error| {
         err(
             StatusCode::BAD_REQUEST,
@@ -699,6 +705,9 @@ pub async fn replace_org(
             ),
         ));
     }
+    // The owner is separate from members; drop any legacy owner row a
+    // caller still sends so stored records converge on the rule.
+    body.members.remove(&body.owner.clone());
     body.funds = round_currency(body.funds);
     clamp_standings(&mut body.standings);
     for credit_line in body.credit_lines.values_mut() {
@@ -796,6 +805,15 @@ pub async fn ensure_member(
 
     let db = db_or_503(&state).await?;
     let mut org = load_org(&db, &id).await?;
+    if org.owner == member_uid {
+        // The owner is separate from members: never added to the roster.
+        // Drop a legacy owner row if one is still stored.
+        if org.members.remove(&member_uid).is_some() {
+            let saved = save_org(&db, &org).await?;
+            return Ok((StatusCode::OK, Json(json!(saved))));
+        }
+        return Ok((StatusCode::OK, Json(json!(org))));
+    }
     let should_refresh = org
         .members
         .get(&member_uid)
@@ -873,6 +891,12 @@ pub async fn invite_member(
         return Err(err(
             StatusCode::BAD_REQUEST,
             "You cannot invite yourself to the organization.",
+        ));
+    }
+    if org.owner == target_uid {
+        return Err(err(
+            StatusCode::CONFLICT,
+            "Selected player already owns this organization.",
         ));
     }
     if org.members.contains_key(&target_uid) {
@@ -1310,8 +1334,13 @@ pub async fn assign_credit_line(
             "Only the organization leader or CEO can manage treasury actions.",
         ));
     }
+    // The owner is separate from members but may still hold a credit line.
     let member_record = match org.members.get(&member_uid) {
         Some(member) => member.clone(),
+        None if org.owner == member_uid => MemberSummary {
+            uid: member_uid.clone(),
+            name: display_name(&body.member_name),
+        },
         None => {
             return Err(err(
                 StatusCode::NOT_FOUND,

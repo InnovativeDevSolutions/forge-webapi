@@ -212,7 +212,8 @@ phone and org data.
   numeric, 12–17 digits (the relaxed single-player rule).
 - **Orgs** (`org`: `orgId`, `owner`, `name`, `funds`, `reputation`,
   `creditLines`, `assets`, `fleet`, `members`, `pendingInvites`).
-  Every player starts in the **`default`** org (auto-created on first
+  The owner is not in `members`, but still receives org updates and may
+  hold a credit line. Every player starts in the **`default`** org (auto-created on first
   use, owner `"server"`); registering moves the requester out of it,
   leaving or disbanding moves members back into it. Treasury actions
   (invites, credit lines, org-funds charges) are for the org owner,

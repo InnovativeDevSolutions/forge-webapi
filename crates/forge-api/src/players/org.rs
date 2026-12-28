@@ -411,6 +411,9 @@ pub struct RepayCreditLineBody {
 #[serde(rename_all = "camelCase")]
 pub struct ChargeOrgBody {
     pub requester_uid: String,
+    /// Names the owner's debt: the owner is not on the member list.
+    #[serde(default)]
+    pub requester_name: String,
     #[serde(default)]
     pub requester_is_default_org_ceo: bool,
     #[serde(default)]
@@ -476,7 +479,9 @@ fn resolve_member_uids(org: &OrgRecord, requester_uid: Option<&str>) -> Vec<Stri
     // The owner is not a member, but still receives org syncs/payroll.
     if !org.owner.trim().is_empty()
         && !org.owner.eq_ignore_ascii_case("server")
-        && !member_uids.iter().any(|member_uid| member_uid == &org.owner)
+        && !member_uids
+            .iter()
+            .any(|member_uid| member_uid == &org.owner)
     {
         member_uids.push(org.owner.clone());
     }
@@ -568,6 +573,64 @@ fn display_name(name: &str) -> String {
 // ---------------------------------------------------------------------------
 // Registration / reads
 // ---------------------------------------------------------------------------
+
+/// The name a debt to the org is saved under: the member's, else the one
+/// sent with the request, else the one already on their credit line. The
+/// owner is not on the member list, so the last two are for them.
+fn debtor_name(org: &OrgRecord, uid: &str, requester_name: &str) -> String {
+    let known = |name: &&str| !name.trim().is_empty() && !name.eq_ignore_ascii_case("unknown");
+    [
+        org.members.get(uid).map(|member| member.name.as_str()),
+        Some(requester_name),
+        org.credit_lines.get(uid).map(|line| line.name.as_str()),
+    ]
+    .into_iter()
+    .flatten()
+    .find(known)
+    .unwrap_or("Unknown")
+    .to_string()
+}
+
+/// Move everyone in a disbanding org into `default`, and describe the
+/// result for each. The owner is not on the member list, so they are
+/// added even when `default` still lists them from older data.
+fn move_to_default_org(
+    org: &OrgRecord,
+    default_org: &mut OrgRecord,
+    requester_uid: &str,
+    requester_name: &str,
+) -> Vec<Value> {
+    let mut leaving = org.members.clone();
+    if !leaving.contains_key(requester_uid) {
+        let listed = default_org.members.get(requester_uid).cloned();
+        leaving.insert(
+            requester_uid.to_string(),
+            listed.unwrap_or_else(|| MemberSummary {
+                uid: requester_uid.to_string(),
+                name: display_name(requester_name),
+            }),
+        );
+    }
+
+    leaving
+        .into_iter()
+        .map(|(uid, member)| {
+            let requester = uid == requester_uid;
+            let result = json!({
+                "uid": uid,
+                "requester": requester,
+                "actor_organization": DEFAULT_ORG_ID,
+                "message": if requester {
+                    format!("Your organization, {}, has been disbanded.", org.name)
+                } else {
+                    format!("{} has been disbanded.", org.name)
+                },
+            });
+            default_org.members.insert(uid, member);
+            result
+        })
+        .collect()
+}
 
 /// POST /orgs — register an organization (original
 /// `OrgHotStateService::register_org`). The requester becomes the owner
@@ -1153,37 +1216,8 @@ pub async fn disband_org(
 
     let org_name = org.name.clone();
     let mut default_org = load_or_create_default_org(&db).await?;
-    let mut member_results = Vec::new();
-    for (member_uid, member) in &org.members {
-        default_org
-            .members
-            .insert(member_uid.clone(), member.clone());
-        member_results.push(json!({
-            "uid": member_uid,
-            "requester": member_uid == &requester_uid,
-            "actor_organization": DEFAULT_ORG_ID,
-            "message": if member_uid == &requester_uid {
-                format!("Your organization, {org_name}, has been disbanded.")
-            } else {
-                format!("{org_name} has been disbanded.")
-            },
-        }));
-    }
-    if !default_org.members.contains_key(&requester_uid) {
-        default_org.members.insert(
-            requester_uid.clone(),
-            MemberSummary {
-                uid: requester_uid.clone(),
-                name: display_name(&body.requester_name),
-            },
-        );
-        member_results.push(json!({
-            "uid": requester_uid,
-            "requester": true,
-            "actor_organization": DEFAULT_ORG_ID,
-            "message": format!("Your organization, {org_name}, has been disbanded."),
-        }));
-    }
+    let member_results =
+        move_to_default_org(&org, &mut default_org, &requester_uid, &body.requester_name);
     save_org(&db, &default_org).await?;
 
     // Delete the org record itself.
@@ -1552,12 +1586,7 @@ pub fn apply_org_charge(
             }
             org.funds = round_currency(org.funds - charged_amount);
             if body.record_member_debt {
-                let member_name = org
-                    .members
-                    .get(&body.requester_uid)
-                    .map(|member| member.name.clone())
-                    .filter(|name| !name.trim().is_empty())
-                    .unwrap_or_else(|| "Unknown".to_string());
+                let member_name = debtor_name(org, &body.requester_uid, &body.requester_name);
                 let mut credit_line = org
                     .credit_lines
                     .get(&body.requester_uid)
@@ -1682,4 +1711,77 @@ fn format_currency(amount: f64) -> String {
         formatted.push(character);
     }
     formatted.chars().rev().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_org(id: &str, owner: &str, members: &[(&str, &str)]) -> OrgRecord {
+        OrgRecord {
+            id: None,
+            org_id: id.to_string(),
+            owner: owner.to_string(),
+            name: "Test Org".to_string(),
+            funds: 0.0,
+            reputation: 0,
+            standings: HashMap::new(),
+            credit_lines: HashMap::new(),
+            assets: HashMap::new(),
+            fleet: HashMap::new(),
+            members: members
+                .iter()
+                .map(|(uid, name)| {
+                    (
+                        uid.to_string(),
+                        MemberSummary {
+                            uid: uid.to_string(),
+                            name: name.to_string(),
+                        },
+                    )
+                })
+                .collect(),
+            pending_invites: HashMap::new(),
+        }
+    }
+
+    #[test]
+    fn owner_receives_updates_without_being_a_member() {
+        let org = test_org("org", "1", &[("2", "Max")]);
+        let mut uids = resolve_member_uids(&org, Some("1"));
+        uids.sort();
+        assert_eq!(uids, ["1", "2"]);
+
+        let server_org = test_org("default", "server", &[]);
+        assert!(resolve_member_uids(&server_org, None).is_empty());
+    }
+
+    #[test]
+    fn owner_debt_uses_the_owners_name() {
+        let mut org = test_org("org", "1", &[("2", "Max")]);
+        assert_eq!(debtor_name(&org, "2", "Someone"), "Max");
+        assert_eq!(debtor_name(&org, "1", "Olivia"), "Olivia");
+        assert_eq!(debtor_name(&org, "1", ""), "Unknown");
+
+        org.credit_lines.insert(
+            "1".to_string(),
+            CreditLineSummary::new("1".to_string(), "Olivia".to_string()),
+        );
+        assert_eq!(debtor_name(&org, "1", ""), "Olivia");
+    }
+
+    #[test]
+    fn disbanding_moves_an_owner_still_listed_in_default() {
+        let org = test_org("org", "1", &[("2", "Max")]);
+        let mut default_org = test_org("default", "server", &[("1", "Olivia")]);
+
+        let results = move_to_default_org(&org, &mut default_org, "1", "Olivia");
+
+        assert_eq!(results.len(), 2);
+        let owner = results.iter().find(|entry| entry["uid"] == "1").unwrap();
+        assert_eq!(owner["requester"], true);
+        assert_eq!(owner["actor_organization"], DEFAULT_ORG_ID);
+        assert!(default_org.members.contains_key("1"));
+        assert!(default_org.members.contains_key("2"));
+    }
 }

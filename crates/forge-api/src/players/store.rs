@@ -76,10 +76,7 @@ pub struct CheckoutUnitSeed {
 #[serde(rename_all = "camelCase")]
 pub struct CheckoutBody {
     pub requester_uid: String,
-    // Carried for the original's `StoreCheckoutContext` shape; the
-    // checkout itself never uses the requester name.
     #[serde(default)]
-    #[allow(dead_code)]
     pub requester_name: String,
     #[serde(default)]
     pub org_id: String,
@@ -494,6 +491,7 @@ pub async fn checkout(State(state): State<AppState>, Json(body): Json<CheckoutBo
             original_org = Some(org_record.clone());
             let charge_body = org::ChargeOrgBody {
                 requester_uid: requester_uid.clone(),
+                requester_name: body.requester_name.clone(),
                 requester_is_default_org_ceo: body.requester_is_default_org_ceo,
                 allow_member_charge: false,
                 record_member_debt: false,

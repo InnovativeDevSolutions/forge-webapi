@@ -392,31 +392,6 @@ pub async fn send_message(
     Ok((StatusCode::CREATED, Json(json!(record))))
 }
 
-/// GET /players/{uid}/phone/messages/{otherUid} — the message thread
-/// with one other player (original `message_thread`). This shares its
-/// path shape with `DELETE .../messages/{messageId}`, so the two are
-/// registered on one route in `main.rs`; the segment is the other
-/// player's UID here and a message id there.
-pub async fn message_thread(
-    State(state): State<AppState>,
-    Path((uid, other_uid)): Path<(String, String)>,
-) -> ApiResult {
-    let uid = validate_uid(&uid)?;
-    let other_uid = validate_uid(&other_uid)?;
-
-    let db = db_or_503(&state).await?;
-    let phone = load_phone(&db, &uid).await?;
-    let thread: Vec<&PhoneMessage> = phone
-        .messages
-        .iter()
-        .filter(|message| {
-            (message.from == uid && message.to == other_uid)
-                || (message.from == other_uid && message.to == uid)
-        })
-        .collect();
-    Ok((StatusCode::OK, Json(json!({ "messages": thread }))))
-}
-
 /// POST /players/{uid}/phone/messages/{messageId}/read — mark a
 /// message read (original `mark_message_read`). 404 when the message
 /// is not on this player's phone.

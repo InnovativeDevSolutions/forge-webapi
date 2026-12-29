@@ -11,17 +11,13 @@
 //!
 //! The original's rules, mirrored here:
 //!
-//! - A locker holds at most **25 unique items** (`update_locker` /
-//!   `add_item`). Adding an item whose classname is already stored
-//!   overwrites it and does not count against the cap — only a *new*
-//!   classname does.
+//! - A locker holds at most **25 unique items** (`update_locker`).
 //! - An item is `{category, classname, amount}`; `amount` must be at
 //!   least 1 (`Item::validate` / `LockerValidationError::AmountZero`).
 //! - The virtual locker is the per-player set of **unlocked equipment
 //!   classnames**, split by category (`items`, `weapons`, `magazines`,
 //!   `backpacks`). Adding a classname that is already unlocked is a
-//!   no-op (the original's `VLocker::add`); the store checkout is what
-//!   normally unlocks classnames.
+//!   no-op (the original's `VLocker::add`).
 
 use std::collections::HashMap;
 
@@ -93,13 +89,6 @@ pub struct Locker {
 pub struct ReplaceLockerBody {
     #[serde(default)]
     pub items: HashMap<String, Item>,
-}
-
-/// Body for `PATCH /players/{uid}/locker/items/{classname}` — the
-/// original's `patch_item`: only the amount changes.
-#[derive(Debug, Deserialize)]
-pub struct PatchItemBody {
-    pub amount: u32,
 }
 
 async fn load_locker(db: &super::Db, uid: &str) -> Result<Locker, (StatusCode, Json<Value>)> {
@@ -200,79 +189,6 @@ pub async fn delete_locker(State(state): State<AppState>, Path(uid): Path<String
         ));
     }
     Ok((StatusCode::OK, Json(json!({ "deleted": true }))))
-}
-
-/// POST /players/{uid}/locker/items — store an item (original
-/// `add_item`). Storing a classname that is already there overwrites
-/// it; a new classname on a full locker (25 unique items) answers 409.
-pub async fn add_item(
-    State(state): State<AppState>,
-    Path(uid): Path<String>,
-    Json(body): Json<Item>,
-) -> ApiResult {
-    body.validate().map_err(|error| {
-        err(
-            StatusCode::BAD_REQUEST,
-            format!("Validation failed: {error}"),
-        )
-    })?;
-
-    let db = db_or_503(&state).await?;
-    let mut locker = load_or_create_locker(&db, &uid).await?;
-    if !locker.items.contains_key(&body.classname) && locker.items.len() >= MAX_ITEMS {
-        return Err(err(
-            StatusCode::CONFLICT,
-            "Locker is full. Maximum of 25 items allowed.",
-        ));
-    }
-    locker.items.insert(body.classname.clone(), body);
-    let saved = save_locker(&db, &locker).await?;
-    Ok((StatusCode::OK, Json(json!(saved))))
-}
-
-/// PATCH /players/{uid}/locker/items/{classname} — change an item's
-/// amount (original `patch_item`). An amount of zero is rejected with
-/// the original's message; 404 when the locker or the item does not
-/// exist.
-pub async fn patch_item(
-    State(state): State<AppState>,
-    Path((uid, classname)): Path<(String, String)>,
-    Json(body): Json<PatchItemBody>,
-) -> ApiResult {
-    if body.amount == 0 {
-        return Err(err(StatusCode::BAD_REQUEST, "Amount cannot be zero"));
-    }
-
-    let db = db_or_503(&state).await?;
-    let mut locker = load_locker(&db, &uid).await?;
-    let Some(item) = locker.items.get_mut(&classname) else {
-        return Err(err(
-            StatusCode::NOT_FOUND,
-            format!("Item with classname '{classname}' not found in locker"),
-        ));
-    };
-    item.amount = body.amount;
-    let saved = save_locker(&db, &locker).await?;
-    Ok((StatusCode::OK, Json(json!(saved))))
-}
-
-/// DELETE /players/{uid}/locker/items/{classname} — remove an item
-/// (original `remove_item`). 404 when the locker or the item does not
-/// exist.
-pub async fn remove_item(
-    State(state): State<AppState>,
-    Path((uid, classname)): Path<(String, String)>,
-) -> ApiResult {
-    let db = db_or_503(&state).await?;
-    let mut locker = load_locker(&db, &uid).await?;
-    if locker.items.remove(&classname).is_none() {
-        return Err(err(
-            StatusCode::NOT_FOUND,
-            format!("Item with classname '{classname}' not found in locker"),
-        ));
-    }
-    let saved = save_locker(&db, &locker).await?;
-    Ok((StatusCode::OK, Json(json!(saved))))
 }
 
 // ---------------------------------------------------------------------------
@@ -497,40 +413,4 @@ pub async fn remove_vlocker_classname(
     list.remove(position);
     let saved = save_vlocker(&db, &vlocker).await?;
     Ok((StatusCode::OK, Json(json!(saved))))
-}
-
-/// Shared by the store checkout: load a locker, creating an empty one
-/// when it does not exist (the original's checkout fetches through the
-/// hot service, which auto-creates).
-pub async fn load_or_create_locker_for_checkout(
-    db: &super::Db,
-    uid: &str,
-) -> Result<Locker, (StatusCode, Json<Value>)> {
-    load_or_create_locker(db, uid).await
-}
-
-/// Shared by the store checkout: persist an already-mutated locker.
-pub async fn save_locker_for_checkout(
-    db: &super::Db,
-    locker: &Locker,
-) -> Result<Locker, (StatusCode, Json<Value>)> {
-    save_locker(db, locker).await
-}
-
-/// Shared by the store checkout: load a virtual locker, creating an
-/// empty one when it does not exist.
-pub async fn load_or_create_vlocker_for_checkout(
-    db: &super::Db,
-    uid: &str,
-) -> Result<VLocker, (StatusCode, Json<Value>)> {
-    load_or_create_vlocker(db, uid).await
-}
-
-/// Shared by the store checkout: persist an already-mutated virtual
-/// locker.
-pub async fn save_vlocker_for_checkout(
-    db: &super::Db,
-    vlocker: &VLocker,
-) -> Result<VLocker, (StatusCode, Json<Value>)> {
-    save_vlocker(db, vlocker).await
 }

@@ -11,11 +11,9 @@
 //!
 //! The original's rules, mirrored here:
 //!
-//! - A garage holds at most **5 vehicles** (`update_garage` /
-//!   `add_vehicle`).
-//! - A vehicle's `plate` is its id; the original generates it as a UUID
-//!   v4 when a vehicle is stored (`add_vehicle`), so this API does the
-//!   same — callers never supply a plate on add.
+//! - A garage holds at most **5 vehicles** (`update_garage`).
+//! - A vehicle's `plate` is its id; the game server generates it as a
+//!   UUID v4 when a vehicle is stored.
 //! - `fuel` and `damage` are 0.0–1.0; hit-point arrays (`names`,
 //!   `selections`, `values`) must all have the same length and values
 //!   0.0–1.0 (the original's `Vehicle::validate` /
@@ -24,8 +22,7 @@
 //!   classnames**, split by category (`cars`, `armor`, `helis`,
 //!   `planes`, `naval`, `other`). Adding a classname that is already
 //!   unlocked is a no-op (the original's `VGarage::add` only pushes
-//!   when absent); the store checkout is what normally unlocks
-//!   classnames. A category fetch of an unknown category returns an
+//!   when absent). A category fetch of an unknown category returns an
 //!   empty list in the original (`get_garage`); the API rejects unknown
 //!   categories with 400 instead, so a typo is visible rather than
 //!   silently empty.
@@ -137,40 +134,12 @@ pub struct Garage {
     pub vehicles: HashMap<String, Vehicle>,
 }
 
-/// Body for `POST /players/{uid}/garage/vehicles` — store a vehicle.
-/// The plate is generated server-side (UUID v4), exactly as the
-/// original's `add_vehicle` does.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AddVehicleBody {
-    pub classname: String,
-    #[serde(default)]
-    pub fuel: f64,
-    #[serde(default)]
-    pub damage: f64,
-    #[serde(default)]
-    pub hit_points: HitPoints,
-}
-
 /// Body for `PUT /players/{uid}/garage` — replace the whole garage
 /// (original `update_garage`, bulk sync).
 #[derive(Debug, Deserialize)]
 pub struct ReplaceGarageBody {
     #[serde(default)]
     pub vehicles: HashMap<String, Vehicle>,
-}
-
-/// Body for `PATCH /players/{uid}/garage/vehicles/{plate}` — the
-/// original's `patch_vehicle`: only the fields present change.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PatchVehicleBody {
-    #[serde(default)]
-    pub damage: Option<f64>,
-    #[serde(default)]
-    pub fuel: Option<f64>,
-    #[serde(default)]
-    pub hit_points: Option<HitPoints>,
 }
 
 async fn load_garage(db: &super::Db, uid: &str) -> Result<Garage, (StatusCode, Json<Value>)> {
@@ -183,8 +152,7 @@ async fn save_garage(db: &super::Db, garage: &Garage) -> Result<Garage, (StatusC
 }
 
 /// Load a garage, creating an empty one when it does not exist — the
-/// original's hot `add_vehicle` creates the garage on first store, and
-/// the store checkout grants into it the same way.
+/// original's hot `add_vehicle` creates the garage on first store.
 async fn load_or_create_garage(
     db: &super::Db,
     uid: &str,
@@ -263,95 +231,6 @@ pub async fn replace_garage(
     Ok((StatusCode::OK, Json(json!(saved))))
 }
 
-/// POST /players/{uid}/garage/vehicles — store a vehicle (original
-/// `add_vehicle`). The plate is a fresh UUID v4, as in the original;
-/// a full garage (5 vehicles) answers 409.
-pub async fn add_vehicle(
-    State(state): State<AppState>,
-    Path(uid): Path<String>,
-    Json(body): Json<AddVehicleBody>,
-) -> ApiResult {
-    let vehicle = Vehicle {
-        plate: uuid::Uuid::new_v4().to_string(),
-        classname: body.classname,
-        fuel: body.fuel,
-        damage: body.damage,
-        hit_points: body.hit_points,
-    };
-    vehicle.validate().map_err(|error| {
-        err(
-            StatusCode::BAD_REQUEST,
-            format!("Validation failed: {error}"),
-        )
-    })?;
-
-    let db = db_or_503(&state).await?;
-    let mut garage = load_or_create_garage(&db, &uid).await?;
-    if garage.vehicles.len() >= MAX_VEHICLES {
-        return Err(err(
-            StatusCode::CONFLICT,
-            "Garage is full. Maximum of 5 vehicles allowed.",
-        ));
-    }
-    garage.vehicles.insert(vehicle.plate.clone(), vehicle);
-    let saved = save_garage(&db, &garage).await?;
-    Ok((StatusCode::OK, Json(json!(saved))))
-}
-
-/// PATCH /players/{uid}/garage/vehicles/{plate} — patch one stored
-/// vehicle (original `patch_vehicle`): damage, fuel and/or hit points.
-/// 404 when the garage or the vehicle does not exist.
-pub async fn patch_vehicle(
-    State(state): State<AppState>,
-    Path((uid, plate)): Path<(String, String)>,
-    Json(body): Json<PatchVehicleBody>,
-) -> ApiResult {
-    if let Some(hit_points) = &body.hit_points {
-        hit_points.validate().map_err(|error| {
-            err(
-                StatusCode::BAD_REQUEST,
-                format!("Validation failed: {error}"),
-            )
-        })?;
-    }
-    if let Some(damage) = body.damage {
-        if !(0.0..=1.0).contains(&damage) {
-            return Err(err(
-                StatusCode::BAD_REQUEST,
-                "Damage must be between 0.0 and 1.0",
-            ));
-        }
-    }
-    if let Some(fuel) = body.fuel {
-        if !(0.0..=1.0).contains(&fuel) {
-            return Err(err(
-                StatusCode::BAD_REQUEST,
-                "Fuel must be between 0.0 and 1.0",
-            ));
-        }
-    }
-
-    let db = db_or_503(&state).await?;
-    let mut garage = load_garage(&db, &uid).await?;
-    let Some(vehicle) = garage.vehicles.get_mut(&plate) else {
-        return Err(err(
-            StatusCode::NOT_FOUND,
-            format!("Vehicle with plate {plate} not found"),
-        ));
-    };
-    if let Some(damage) = body.damage {
-        vehicle.damage = damage;
-    }
-    if let Some(fuel) = body.fuel {
-        vehicle.fuel = fuel;
-    }
-    if let Some(hit_points) = body.hit_points {
-        vehicle.hit_points = hit_points;
-    }
-    let saved = save_garage(&db, &garage).await?;
-    Ok((StatusCode::OK, Json(json!(saved))))
-}
-
 /// DELETE /players/{uid}/garage — remove a whole garage (original
 /// `GarageService::delete`). 404 when the player has no garage.
 pub async fn delete_garage(State(state): State<AppState>, Path(uid): Path<String>) -> ApiResult {
@@ -363,25 +242,6 @@ pub async fn delete_garage(State(state): State<AppState>, Path(uid): Path<String
         ));
     }
     Ok((StatusCode::OK, Json(json!({ "deleted": true }))))
-}
-
-/// DELETE /players/{uid}/garage/vehicles/{plate} — remove a stored
-/// vehicle (original `remove_vehicle`). 404 when the garage or the
-/// vehicle does not exist.
-pub async fn remove_vehicle(
-    State(state): State<AppState>,
-    Path((uid, plate)): Path<(String, String)>,
-) -> ApiResult {
-    let db = db_or_503(&state).await?;
-    let mut garage = load_garage(&db, &uid).await?;
-    if garage.vehicles.remove(&plate).is_none() {
-        return Err(err(
-            StatusCode::NOT_FOUND,
-            format!("Vehicle with plate '{plate}' not found in garage"),
-        ));
-    }
-    let saved = save_garage(&db, &garage).await?;
-    Ok((StatusCode::OK, Json(json!(saved))))
 }
 
 // ---------------------------------------------------------------------------
@@ -617,23 +477,4 @@ pub async fn remove_vgarage_classname(
     list.remove(position);
     let saved = save_vgarage(&db, &vgarage).await?;
     Ok((StatusCode::OK, Json(json!(saved))))
-}
-
-/// Shared by the store checkout: load a virtual garage, creating an
-/// empty one when it does not exist (the original's checkout fetches
-/// through the hot service, which auto-creates).
-pub async fn load_or_create_vgarage_for_checkout(
-    db: &super::Db,
-    uid: &str,
-) -> Result<VGarage, (StatusCode, Json<Value>)> {
-    load_or_create_vgarage(db, uid).await
-}
-
-/// Shared by the store checkout: persist an already-mutated virtual
-/// garage.
-pub async fn save_vgarage_for_checkout(
-    db: &super::Db,
-    vgarage: &VGarage,
-) -> Result<VGarage, (StatusCode, Json<Value>)> {
-    save_vgarage(db, vgarage).await
 }

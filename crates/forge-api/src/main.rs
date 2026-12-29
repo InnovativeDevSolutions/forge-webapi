@@ -4,7 +4,6 @@
 //! longer lives and dies with the game server's Rust extension. All durable
 //! state lives in SurrealDB; this process is stateless.
 
-mod cad;
 mod common;
 mod config;
 mod cors;
@@ -20,7 +19,7 @@ use axum::{
     http::StatusCode,
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, post, put},
+    routing::{get, post},
     Router,
 };
 use tower_http::trace::TraceLayer;
@@ -99,22 +98,6 @@ async fn main() -> Result<(), String> {
     let app = Router::new()
         .route("/health", get(routes::health))
         .route(
-            "/cad/groups",
-            get(cad::list_groups).post(cad::register_group),
-        )
-        .route("/cad/groups/{id}", get(cad::get_group))
-        .route("/cad/groups/{id}/status", put(cad::update_group_status))
-        .route("/cad/groups/{id}/contracts", get(cad::list_group_contracts))
-        .route(
-            "/cad/contracts",
-            get(cad::list_contracts).post(cad::seed_contract),
-        )
-        .route("/cad/contracts/{id}", get(cad::get_contract))
-        .route("/cad/contracts/{id}/assign", post(cad::assign_contract))
-        .route("/cad/contracts/{id}/accept", post(cad::accept_contract))
-        .route("/cad/contracts/{id}/decline", post(cad::decline_contract))
-        .route("/cad/contracts/{id}/complete", post(cad::complete_contract))
-        .route(
             "/tasks/completions",
             get(tasks::list_completions).post(tasks::record_completion),
         )
@@ -127,32 +110,6 @@ async fn main() -> Result<(), String> {
                 .put(players::bank::replace_bank)
                 .delete(players::bank::delete_bank),
         )
-        .route("/players/{uid}/bank/deposit", post(players::bank::deposit))
-        .route(
-            "/players/{uid}/bank/withdraw",
-            post(players::bank::withdraw),
-        )
-        .route(
-            "/players/{uid}/bank/deposit-earnings",
-            post(players::bank::deposit_earnings),
-        )
-        .route(
-            "/players/{uid}/bank/credit-earnings",
-            post(players::bank::credit_earnings),
-        )
-        .route(
-            "/players/{uid}/bank/transfer",
-            post(players::bank::transfer),
-        )
-        .route(
-            "/players/{uid}/bank/validate-pin",
-            post(players::bank::validate_pin),
-        )
-        .route(
-            "/players/{uid}/bank/change-pin",
-            post(players::bank::change_pin),
-        )
-        .route("/players/{uid}/bank/charge", post(players::bank::charge))
         // Player data: garage + virtual garage
         .route(
             "/players/{uid}/garage",
@@ -160,15 +117,6 @@ async fn main() -> Result<(), String> {
                 .get(players::garage::get_garage)
                 .put(players::garage::replace_garage)
                 .delete(players::garage::delete_garage),
-        )
-        .route(
-            "/players/{uid}/garage/vehicles",
-            post(players::garage::add_vehicle),
-        )
-        .route(
-            "/players/{uid}/garage/vehicles/{plate}",
-            axum::routing::patch(players::garage::patch_vehicle)
-                .delete(players::garage::remove_vehicle),
         )
         .route(
             "/players/{uid}/vgarage",
@@ -192,14 +140,6 @@ async fn main() -> Result<(), String> {
                 .get(players::locker::get_locker)
                 .put(players::locker::replace_locker)
                 .delete(players::locker::delete_locker),
-        )
-        .route(
-            "/players/{uid}/locker/items",
-            post(players::locker::add_item),
-        )
-        .route(
-            "/players/{uid}/locker/items/{classname}",
-            axum::routing::patch(players::locker::patch_item).delete(players::locker::remove_item),
         )
         .route(
             "/players/{uid}/vlocker",
@@ -237,7 +177,7 @@ async fn main() -> Result<(), String> {
         )
         .route(
             "/players/{uid}/phone/messages/{messageId}",
-            get(players::phone::message_thread).delete(players::phone::delete_message),
+            axum::routing::delete(players::phone::delete_message),
         )
         .route(
             "/players/{uid}/phone/messages/{messageId}/read",
@@ -265,7 +205,6 @@ async fn main() -> Result<(), String> {
         )
         // Player data: orgs
         .route("/orgs", post(players::org::register_org))
-        .route("/orgs/invites", get(players::org::list_member_invites))
         .route(
             "/orgs/{id}",
             get(players::org::get_org)
@@ -280,40 +219,8 @@ async fn main() -> Result<(), String> {
             "/orgs/{id}/members/{uid}",
             axum::routing::delete(players::org::remove_member),
         )
-        .route("/orgs/{id}/invites", post(players::org::invite_member))
-        .route(
-            "/orgs/{id}/invites/accept",
-            post(players::org::accept_invite),
-        )
-        .route(
-            "/orgs/{id}/invites/decline",
-            post(players::org::decline_invite),
-        )
-        .route("/orgs/{id}/leave", post(players::org::leave_org))
-        .route("/orgs/{id}/disband", post(players::org::disband_org))
-        .route(
-            "/orgs/{id}/assets",
-            get(players::org::get_assets).post(players::org::add_assets),
-        )
-        .route(
-            "/orgs/{id}/fleet",
-            get(players::org::get_fleet).post(players::org::add_fleet_vehicles),
-        )
-        .route(
-            "/orgs/{id}/credit-lines",
-            post(players::org::assign_credit_line),
-        )
-        .route(
-            "/orgs/{id}/credit-lines/repay",
-            post(players::org::repay_credit_line),
-        )
-        .route("/orgs/{id}/charge", post(players::org::charge_org))
-        .route(
-            "/orgs/{id}/reputation",
-            post(players::org::adjust_reputation),
-        )
-        // Player data: store
-        .route("/store/checkout", post(players::store::checkout))
+        .route("/orgs/{id}/assets", get(players::org::get_assets))
+        .route("/orgs/{id}/fleet", get(players::org::get_fleet))
         .layer(middleware::from_fn(request_timeout))
         .layer(cors::arma_cors_layer())
         .layer(TraceLayer::new_for_http())

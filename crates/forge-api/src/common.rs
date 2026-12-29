@@ -1,5 +1,4 @@
-//! Helpers shared by every persistence route (CAD and player data):
-//! the JSON error shape, the 503 degraded mode, SurrealDB error mapping,
+//! Helpers shared by every persistence route: the JSON error shape, the 503 degraded mode, SurrealDB error mapping,
 //! record decoding, and the select-by-field lookup.
 
 use std::sync::Arc;

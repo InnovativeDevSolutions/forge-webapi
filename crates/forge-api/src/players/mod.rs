@@ -1,4 +1,4 @@
-//! Player-data endpoints: bank, garages, lockers, phones, orgs, stores.
+//! Player-data endpoints: bank, garages, lockers, phones, orgs.
 //!
 //! ## Scope (Jacob, 2026-11-19)
 //!
@@ -7,13 +7,14 @@
 //! garages (stored vehicles + the virtual garage of unlocked vehicle
 //! classnames), lockers (stored items + the virtual locker of unlocked
 //! equipment classnames), phones (contacts, messages, emails),
-//! organizations (members, invites, assets, fleet, credit lines), and the
-//! store checkout that ties them together.
+//! and organizations (members, invites, assets, fleet, credit lines).
+//!
+//! The API only loads and saves these records. The rules for changing them
+//! (transfers, invites, store checkouts, ...) live on the game server.
 //!
 //! ## Auth
 //!
-//! These endpoints are **unauthenticated for now**, exactly like the CAD
-//! and lifecycle slices — auth (player login screen in-game, API-issued
+//! These endpoints are **unauthenticated for now** — auth (player login screen in-game, API-issued
 //! token, player endpoints only answering with a valid token) was parked
 //! by Jacob as a to-do for later. Do not mistake the absence of auth here
 //! for a decision that it is unnecessary: any caller can currently read
@@ -25,7 +26,7 @@
 //! the record shapes in `lib/models/src/` of
 //! InnovativeDevSolutions/forge, with the extension command surface in
 //! `arma/server/extension/src/` (`bank.rs`, `garage.rs`, `locker.rs`,
-//! `phone.rs`, `store.rs`, `org.rs`, `v_garage.rs`, `v_locker.rs`).
+//! `phone.rs`, `org.rs`, `v_garage.rs`, `v_locker.rs`).
 //! Where the original keeps state only in its hot (in-memory) layer with
 //! no persisted shape of its own, the API stores the same record in
 //! SurrealDB — the whole point of this slice is that the record now
@@ -36,19 +37,14 @@
 //!
 //! One table per record kind, keyed by a business-key field (player UID
 //! or org id) — the same select-by-field pattern the original extension
-//! uses (`arma/server/extension/src/storage/common.rs`) and the CAD slice
-//! uses. Records are fully modeled (unlike the free-form CAD catalog
-//! entries), so mutations load the record, apply the original's business
-//! rules in memory, and write the whole record back with `UPDATE ...
-//! CONTENT`.
+//! uses (`arma/server/extension/src/storage/common.rs`).
+//! A save writes the whole record back with `UPDATE ... CONTENT`.
 //!
-//! ## Conventions (shared with the CAD slice)
+//! ## Conventions
 //!
 //! - Validation runs before any database access; bad bodies/ids answer
 //!   `400` with the original's wording where one exists.
-//! - State conflicts (garage full, insufficient funds, already exists)
-//!   answer `409`; "only the leader can…" answers `403`; missing records
-//!   answer `404`.
+//! - A record that already exists answers `409`; a missing one `404`.
 //! - No database connection → `503 database unavailable`; SurrealDB
 //!   errors → `502`. `/health` and the `arma://` CORS handling are
 //!   untouched.
@@ -63,7 +59,6 @@ pub mod garage;
 pub mod locker;
 pub mod org;
 pub mod phone;
-pub mod store;
 
 use axum::{http::StatusCode, Json};
 use serde::{Deserialize, Serialize};
@@ -74,8 +69,7 @@ use crate::db::Db;
 // The shared helpers, re-exported so the submodules keep using `super::err`,
 // `super::db_or_503` and so on.
 pub use crate::common::{
-    db_err, db_or_503, decode_record, err, now_unix_f64, select_all,
-    select_by_field, ApiResult,
+    db_err, db_or_503, decode_record, err, now_unix_f64, select_by_field, ApiResult,
 };
 
 /// Load one record by its business key; 404 when it does not exist.
@@ -123,7 +117,7 @@ where
 
 /// Replace a record's whole content (`UPDATE ... CONTENT`) by its business
 /// key and return the updated record. Used for player records because they
-/// are fully modeled — unlike the CAD catalog entries, there are no
+/// are fully modeled — there are no
 /// unmodeled fields a whole-record write could drop. 404 when no record
 /// matches the key.
 pub async fn update_record_content<T>(

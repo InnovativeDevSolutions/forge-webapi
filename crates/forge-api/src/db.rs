@@ -71,16 +71,12 @@ impl SharedDb {
 /// persistence call failed with "The table '...' does not exist" until the
 /// tables were defined. Startup defines them (see `ensure_tables`).
 ///
-/// Keep in sync with the table constants: `cad::GROUP_TABLE`,
-/// `cad::CONTRACT_TABLE`, `players::bank::BANK_TABLE`,
+/// Keep in sync with the table constants: `players::bank::BANK_TABLE`,
 /// `players::garage::{GARAGE_TABLE, VGARAGE_TABLE}`,
 /// `players::locker::{LOCKER_TABLE, VLOCKER_TABLE}`,
 /// `players::phone::PHONE_TABLE`, `players::org::ORG_TABLE`. Invites and
-/// members live inside the `org` record, and the store checkout reuses the
-/// player tables, so neither needs its own table.
+/// members live inside the `org` record, so they need no table of their own.
 const TABLES: &[&str] = &[
-    "cad_group",
-    "cad_contract",
     "player_bank",
     "player_garage",
     "player_vgarage",

@@ -101,8 +101,6 @@ pub struct CreditLineSummary {
     pub interest_rate: f64,
     #[serde(default)]
     pub amount_due: f64,
-    #[serde(default)]
-    pub amount: f64,
 }
 
 fn default_credit_line_interest_rate() -> f64 {
@@ -119,40 +117,20 @@ impl CreditLineSummary {
             outstanding_principal: 0.0,
             interest_rate: DEFAULT_CREDIT_LINE_INTEREST_RATE,
             amount_due: 0.0,
-            amount: 0.0,
         }
     }
 
-    /// The original's `CreditLineSummary::normalize`: round to cents,
-    /// backfill approved/available from the legacy `amount`, default the
-    /// interest rate, and derive `amount_due` from the outstanding
-    /// principal when it is missing.
+    /// The original's `CreditLineSummary::normalize`: round to cents and
+    /// default the interest rate.
     fn normalize(&mut self) {
-        let legacy_amount = round_currency(self.amount);
         self.approved_amount = round_currency(self.approved_amount);
         self.available_amount = round_currency(self.available_amount);
         self.outstanding_principal = round_currency(self.outstanding_principal);
         self.amount_due = round_currency(self.amount_due);
 
-        if self.approved_amount <= 0.0 && self.available_amount <= 0.0 && legacy_amount > 0.0 {
-            self.approved_amount = legacy_amount;
-            self.available_amount = legacy_amount;
-        } else if self.approved_amount <= 0.0 && self.available_amount > 0.0 {
-            self.approved_amount = self.available_amount;
-        } else if self.available_amount <= 0.0 && self.approved_amount > 0.0 {
-            self.available_amount = self.approved_amount;
-        }
-
         if self.interest_rate <= 0.0 {
             self.interest_rate = DEFAULT_CREDIT_LINE_INTEREST_RATE;
         }
-
-        if self.amount_due <= 0.0 && self.outstanding_principal > 0.0 {
-            self.amount_due =
-                round_currency(self.outstanding_principal * (1.0 + self.interest_rate));
-        }
-
-        self.amount = self.available_amount;
     }
 }
 
@@ -271,7 +249,6 @@ impl OrgRecord {
                 || credit_line.available_amount < 0.0
                 || credit_line.outstanding_principal < 0.0
                 || credit_line.amount_due < 0.0
-                || credit_line.amount < 0.0
             {
                 return Err(format!(
                     "Credit line for '{resolved_uid}' cannot be negative"
@@ -293,11 +270,6 @@ pub struct RegisterOrgBody {
     pub org_id: String,
     pub org_name: String,
     pub requester_uid: String,
-    #[serde(default)]
-    // Kept for request compatibility; the owner is no longer added
-    // to the roster, so the name is not stored.
-    #[allow(dead_code)]
-    pub requester_name: String,
     #[serde(default)]
     pub existing_org_id: String,
 }
@@ -593,7 +565,7 @@ fn debtor_name(org: &OrgRecord, uid: &str, requester_name: &str) -> String {
 
 /// Move everyone in a disbanding org into `default`, and describe the
 /// result for each. The owner is not on the member list, so they are
-/// added even when `default` still lists them from older data.
+/// added separately.
 fn move_to_default_org(
     org: &OrgRecord,
     default_org: &mut OrgRecord,
@@ -601,16 +573,13 @@ fn move_to_default_org(
     requester_name: &str,
 ) -> Vec<Value> {
     let mut leaving = org.members.clone();
-    if !leaving.contains_key(requester_uid) {
-        let listed = default_org.members.get(requester_uid).cloned();
-        leaving.insert(
-            requester_uid.to_string(),
-            listed.unwrap_or_else(|| MemberSummary {
-                uid: requester_uid.to_string(),
-                name: display_name(requester_name),
-            }),
-        );
-    }
+    leaving.insert(
+        requester_uid.to_string(),
+        MemberSummary {
+            uid: requester_uid.to_string(),
+            name: display_name(requester_name),
+        },
+    );
 
     leaving
         .into_iter()
@@ -740,13 +709,6 @@ pub async fn get_org(State(state): State<AppState>, Path(id): Path<String>) -> A
 /// whole back, so a collection the caller did not intend to replace
 /// survives; only a caller that sends an empty collection clears it.
 /// The API's own `add_assets` / `add_fleet_vehicles` stay add-only.
-///
-/// Legacy shape: the extension used to write org records with
-/// snake_case `org_id`, which this `OrgRecord` (camelCase `orgId`)
-/// cannot decode. The PUT deletes any such legacy-shaped record for
-/// this org first, converging the table to the one camelCase record —
-/// so a legacy org migrated through this endpoint never leaves a
-/// duplicate behind.
 pub async fn replace_org(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -768,9 +730,6 @@ pub async fn replace_org(
             ),
         ));
     }
-    // The owner is separate from members; drop any legacy owner row a
-    // caller still sends so stored records converge on the rule.
-    body.members.remove(&body.owner.clone());
     body.funds = round_currency(body.funds);
     clamp_standings(&mut body.standings);
     for credit_line in body.credit_lines.values_mut() {
@@ -784,10 +743,6 @@ pub async fn replace_org(
     })?;
 
     let db = db_or_503(&state).await?;
-    // Drop any legacy-shaped record for this org (see the doc above);
-    // it can never be decoded as an OrgRecord, so it must go before
-    // the upsert rather than linger as a duplicate.
-    let _ = delete_by_field(&db, ORG_TABLE, "org_id", &id).await?;
     let existing: Vec<OrgRecord> = select_by_field(&db, ORG_TABLE, "orgId", &id).await?;
     if existing.is_empty() {
         let created = create_record(&db, ORG_TABLE, &body).await?;
@@ -801,12 +756,11 @@ pub async fn replace_org(
 /// `OrgService::delete_org` / repository `delete`). A plain record
 /// delete: the caller moves members first, exactly as the disband
 /// flow does — this endpoint does not migrate anyone. 404 when no
-/// record (current or legacy-shaped) exists for the id.
+/// record exists for the id.
 pub async fn delete_org(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult {
     let db = db_or_503(&state).await?;
     let deleted = delete_by_field(&db, ORG_TABLE, "orgId", &id).await?;
-    let deleted_legacy = delete_by_field(&db, ORG_TABLE, "org_id", &id).await?;
-    if !deleted && !deleted_legacy {
+    if !deleted {
         return Err(err(
             StatusCode::NOT_FOUND,
             format!("Organization '{id}' not found."),
@@ -870,11 +824,6 @@ pub async fn ensure_member(
     let mut org = load_org(&db, &id).await?;
     if org.owner == member_uid {
         // The owner is separate from members: never added to the roster.
-        // Drop a legacy owner row if one is still stored.
-        if org.members.remove(&member_uid).is_some() {
-            let saved = save_org(&db, &org).await?;
-            return Ok((StatusCode::OK, Json(json!(saved))));
-        }
         return Ok((StatusCode::OK, Json(json!(org))));
     }
     let should_refresh = org
@@ -1410,7 +1359,6 @@ pub async fn assign_credit_line(
     credit_line.name = member_name.clone();
     credit_line.approved_amount = next_reserved_amount;
     credit_line.available_amount = next_reserved_amount;
-    credit_line.amount = next_reserved_amount;
     if credit_line.interest_rate <= 0.0 {
         credit_line.interest_rate = DEFAULT_CREDIT_LINE_INTEREST_RATE;
     }
@@ -1491,7 +1439,6 @@ pub async fn repay_credit_line(
     if credit_line.amount_due <= 0.0 {
         credit_line.amount_due = 0.0;
     }
-    credit_line.amount = credit_line.available_amount;
 
     org.funds = round_currency(org.funds + paid_amount);
     org.credit_lines
@@ -1603,7 +1550,6 @@ pub fn apply_org_charge(
                 credit_line.outstanding_principal =
                     round_currency(credit_line.outstanding_principal + charged_amount);
                 credit_line.amount_due = round_currency(credit_line.amount_due + charged_amount);
-                credit_line.amount = credit_line.available_amount;
                 org.credit_lines
                     .insert(body.requester_uid.clone(), credit_line);
             }
@@ -1640,7 +1586,6 @@ pub fn apply_org_charge(
             credit_line.amount_due = round_currency(
                 credit_line.amount_due + (charged_amount * (1.0 + credit_line.interest_rate)),
             );
-            credit_line.amount = credit_line.available_amount;
             org.credit_lines
                 .insert(body.requester_uid.clone(), credit_line);
             Ok(vec!["credit_lines"])
@@ -1771,9 +1716,9 @@ mod tests {
     }
 
     #[test]
-    fn disbanding_moves_an_owner_still_listed_in_default() {
+    fn disbanding_moves_members_and_the_owner_to_default() {
         let org = test_org("org", "1", &[("2", "Max")]);
-        let mut default_org = test_org("default", "server", &[("1", "Olivia")]);
+        let mut default_org = test_org("default", "server", &[]);
 
         let results = move_to_default_org(&org, &mut default_org, "1", "Olivia");
 
@@ -1781,7 +1726,7 @@ mod tests {
         let owner = results.iter().find(|entry| entry["uid"] == "1").unwrap();
         assert_eq!(owner["requester"], true);
         assert_eq!(owner["actor_organization"], DEFAULT_ORG_ID);
-        assert!(default_org.members.contains_key("1"));
+        assert_eq!(default_org.members["1"].name, "Olivia");
         assert!(default_org.members.contains_key("2"));
     }
 }

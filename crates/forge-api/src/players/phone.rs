@@ -242,56 +242,6 @@ pub async fn get_phone(State(state): State<AppState>, Path(uid): Path<String>) -
     Ok((StatusCode::OK, Json(json!(phone))))
 }
 
-/// PUT /players/{uid}/phone — replace the whole payload (contacts,
-/// messages, emails). There is no hot-state save for phones in the
-/// original — one `PhoneStateService` over the repository — so this
-/// exists for the bridge's one-time migration: the legacy phone is
-/// read whole (contacts, messages with their ids and read flags,
-/// emails) and written here exactly once. Creates the record when it
-/// does not exist yet. Every message and email must carry a non-empty
-/// id, since ids address individual messages.
-pub async fn replace_phone(
-    State(state): State<AppState>,
-    Path(uid): Path<String>,
-    Json(body): Json<PhonePayload>,
-) -> ApiResult {
-    let uid = validate_uid(&uid)?;
-    if body.uid.trim() != uid {
-        return Err(err(
-            StatusCode::BAD_REQUEST,
-            format!(
-                "Phone UID '{}' does not match the path UID '{uid}'.",
-                body.uid
-            ),
-        ));
-    }
-    for message in &body.messages {
-        if message.id.trim().is_empty() {
-            return Err(err(
-                StatusCode::BAD_REQUEST,
-                "Every message must have a non-empty id.",
-            ));
-        }
-    }
-    for email in &body.emails {
-        if email.id.trim().is_empty() {
-            return Err(err(
-                StatusCode::BAD_REQUEST,
-                "Every email must have a non-empty id.",
-            ));
-        }
-    }
-
-    let db = db_or_503(&state).await?;
-    let existing: Vec<PhonePayload> = select_by_field(&db, PHONE_TABLE, "uid", &uid).await?;
-    if existing.is_empty() {
-        let created = create_record(&db, PHONE_TABLE, &body).await?;
-        return Ok((StatusCode::OK, Json(json!(created))));
-    }
-    let saved = save_phone(&db, &body).await?;
-    Ok((StatusCode::OK, Json(json!(saved))))
-}
-
 /// DELETE /players/{uid}/phone — remove a whole phone (original
 /// `PhoneStateService::remove_phone`). 404 when the player has no
 /// phone.

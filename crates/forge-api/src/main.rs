@@ -221,7 +221,6 @@ async fn main() -> Result<(), String> {
             "/players/{uid}/phone",
             post(players::phone::init_phone)
                 .get(players::phone::get_phone)
-                .put(players::phone::replace_phone)
                 .delete(players::phone::delete_phone),
         )
         .route(

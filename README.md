@@ -202,14 +202,12 @@ phone and org data.
   becomes `"No subject"`. Deleting removes only the requesting
   player's copy. Sends accept a client-supplied `id` (the extension
   pre-assigns ids) and are idempotent per phone — sending the same id
-  twice does not duplicate it. `PUT /players/{uid}/phone` replaces
-  the whole payload (the bridge's migration seed); `DELETE` removes it.
+  twice does not duplicate it. `DELETE /players/{uid}/phone` removes the
+  whole phone.
 - **Actor** (`player_actor`: `uid`, `name`, `loadout`, `position`,
   `direction`, `stance`, `email`, `phoneNumber`, `state`, `holster`,
-  `rank`, `organization`). A separate table from the legacy `actor`
-  table on purpose: the legacy record is snake_case (`phone_number`)
-  and sharing the table would drop the phone number on read. UIDs are
-  numeric, 12–17 digits (the relaxed single-player rule).
+  `rank`, `organization`). UIDs are numeric, 12–17 digits (the relaxed
+  single-player rule).
 - **Orgs** (`org`: `orgId`, `owner`, `name`, `funds`, `reputation`,
   `creditLines`, `assets`, `fleet`, `members`, `pendingInvites`).
   The owner is not in `members`, but still receives org updates and may
@@ -291,7 +289,6 @@ zero).
 | `DELETE` | `/players/{uid}/vlocker/{category}/{classname}` | Remove one unlocked classname |
 | `POST` | `/players/{uid}/phone` | Initialize a phone (201 new, 200 existing) |
 | `GET` | `/players/{uid}/phone` | Whole phone payload (contacts, messages, emails) |
-| `PUT` | `/players/{uid}/phone` | Replace the whole payload (bridge migration seed) |
 | `DELETE` | `/players/{uid}/phone` | Remove a whole phone |
 | `POST` | `/players/{uid}/phone/contacts` | Add a contact |
 | `DELETE` | `/players/{uid}/phone/contacts/{contactUid}` | Remove a contact |

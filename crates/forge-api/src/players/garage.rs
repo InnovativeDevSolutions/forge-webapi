@@ -62,9 +62,7 @@ pub const MAX_VEHICLES: usize = 5;
 // ---------------------------------------------------------------------------
 
 /// Hit points of a stored vehicle — the original's `HitPoints`
-/// (`lib/models/src/garage.rs`). The legacy normalization (a missing
-/// `names` array is filled from `selections` and vice versa) is kept:
-/// the API accepts either spelling.
+/// (`lib/models/src/garage.rs`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct HitPoints {
     #[serde(default)]
@@ -76,21 +74,6 @@ pub struct HitPoints {
 }
 
 impl HitPoints {
-    fn normalize(&mut self) {
-        if self.names.is_empty()
-            && !self.selections.is_empty()
-            && self.selections.len() == self.values.len()
-        {
-            self.names = self.selections.clone();
-        }
-        if self.selections.is_empty()
-            && !self.names.is_empty()
-            && self.names.len() == self.values.len()
-        {
-            self.selections = self.names.clone();
-        }
-    }
-
     fn validate(&self) -> Result<(), String> {
         let names_len = self.names.len();
         let selections_len = self.selections.len();
@@ -286,9 +269,8 @@ pub async fn replace_garage(
 pub async fn add_vehicle(
     State(state): State<AppState>,
     Path(uid): Path<String>,
-    Json(mut body): Json<AddVehicleBody>,
+    Json(body): Json<AddVehicleBody>,
 ) -> ApiResult {
-    body.hit_points.normalize();
     let vehicle = Vehicle {
         plate: uuid::Uuid::new_v4().to_string(),
         classname: body.classname,
@@ -322,10 +304,9 @@ pub async fn add_vehicle(
 pub async fn patch_vehicle(
     State(state): State<AppState>,
     Path((uid, plate)): Path<(String, String)>,
-    Json(mut body): Json<PatchVehicleBody>,
+    Json(body): Json<PatchVehicleBody>,
 ) -> ApiResult {
-    if let Some(hit_points) = &mut body.hit_points {
-        hit_points.normalize();
+    if let Some(hit_points) = &body.hit_points {
         hit_points.validate().map_err(|error| {
             err(
                 StatusCode::BAD_REQUEST,

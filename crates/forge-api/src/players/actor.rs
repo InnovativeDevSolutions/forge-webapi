@@ -5,14 +5,8 @@
 //! commands in `arma/server/extension/src/actor.rs` (`actor:create`,
 //! `actor:get`, `actor:hot:get`, `actor:hot:save`, `actor:hot:delete`).
 //!
-//! The original keeps actors in a hot in-memory store backed by the
-//! legacy `actor` SurrealDB table. The API stores the same record in
-//! its own `player_actor` table — deliberately **not** the legacy
-//! `actor` table: the legacy record serializes `phone_number`
-//! (snake_case) while this API is camelCase (`phoneNumber`), so
-//! sharing the table would silently drop the phone number on read in
-//! either direction. The bridge migrates legacy actors into this
-//! table on first read (see the extension's `ApiActorRepository`).
+//! The original keeps actors in a hot in-memory store; the API stores
+//! the same record in the `player_actor` table.
 //!
 //! JSON uses camelCase (`phoneNumber`), matching the rest of this API;
 //! the extension translates on the way in and out (see

@@ -156,7 +156,7 @@ where
 /// or a no-op (idempotent deletes).
 ///
 /// `RETURN BEFORE` is required: a plain `DELETE ... WHERE` in
-/// SurrealDB 3.x returns an empty result even when it deleted rows,
+/// SurrealDB returns an empty result even when it deleted rows,
 /// so the count can only be read from the before-image.
 pub async fn delete_by_field(
     db: &Db,

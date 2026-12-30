@@ -10,16 +10,21 @@
 
 services:
   surrealdb:
-    # Pinned: the floating `v3` tag pulled 3.3.5, which removed the `file://`
-    # datastore scheme (server exits at startup). SurrealKV is its replacement.
-    image: surrealdb/surrealdb:v3.3.5
-    # The 3.3.5 image runs as user `nonroot`, but the named volume is
+    # Pinned: a new major version converts the data for good, and the API's
+    # `surrealdb` crate has to support it. Keep it the same as in Forge Host
+    # (bin/host/src-tauri/src/surrealdb.rs in the forge repository).
+    image: surrealdb/surrealdb:v4.1.5
+    # The image runs as user `nonroot`, but the named volume is
     # root-owned, so SurrealKV gets "Permission denied" writing /data.
     # Running as root fixes that; the data still lives in the volume.
     user: root
     # Root credentials come from the project .env file (compose interpolates
     # ${...} from it). There are no default credentials anywhere in this repo.
     command: start --bind 0.0.0.0:8000 --user "${SURREAL_USER}" --pass "${SURREAL_PASSWORD}" surrealkv:///data/forge.db
+    environment:
+      # Set to true once to convert data from SurrealDB 3, after a backup. See
+      # "Upgrading from SurrealDB 3" in README.md.
+      SURREAL_EXPERIMENTAL_UPGRADE_FROM_3X: "${SURREAL_EXPERIMENTAL_UPGRADE_FROM_3X:-false}"
     ports:
       # Localhost only — SurrealDB is an internal service, not a public one.
       - "127.0.0.1:8000:8000"

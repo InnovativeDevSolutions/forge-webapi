@@ -11,6 +11,7 @@ use std::time::Duration;
 use surrealdb::engine::remote::http::{Client, Http};
 use surrealdb::opt::auth::Root;
 use surrealdb::Surreal;
+use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout, Instant};
 
 use crate::config::Config;
@@ -36,23 +37,29 @@ const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The client every handler uses, swappable at runtime. Handlers take a
 /// snapshot (`current`) per request; the supervisor swaps in a new client
-/// when the session breaks. Empty until the first successful connect.
+/// when the session breaks. Until the first successful connect it holds the
+/// reason there is none.
 #[derive(Clone)]
-pub struct SharedDb(Arc<RwLock<Option<Arc<Db>>>>);
+pub struct SharedDb(Arc<RwLock<Result<Arc<Db>, String>>>);
 
 impl SharedDb {
     /// A handle with no client yet; persistence routes answer 503 until the
     /// supervisor connects one.
-    pub fn empty() -> Self {
-        Self(Arc::new(RwLock::new(None)))
+    pub fn empty(reason: String) -> Self {
+        Self(Arc::new(RwLock::new(Err(reason))))
     }
 
     fn new(db: Db) -> Self {
-        Self(Arc::new(RwLock::new(Some(Arc::new(db)))))
+        Self(Arc::new(RwLock::new(Ok(Arc::new(db)))))
     }
 
     /// The client to use for this request, if connected.
     pub fn current(&self) -> Option<Arc<Db>> {
+        self.client().ok()
+    }
+
+    /// The client, or why there is none yet.
+    pub fn client(&self) -> Result<Arc<Db>, String> {
         self.0
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -60,7 +67,15 @@ impl SharedDb {
     }
 
     fn replace(&self, db: Db) {
-        *self.0.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::new(db));
+        *self.0.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = Ok(Arc::new(db));
+    }
+
+    /// Records why connecting failed. A client that is already there stays.
+    fn connect_failed(&self, error: &str) {
+        let mut shared = self.0.write().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Err(reason) = shared.as_mut() {
+            *reason = error.to_string();
+        }
     }
 }
 
@@ -135,7 +150,7 @@ pub async fn connect(config: &Config) -> Result<SharedDb, String> {
     ))
 }
 
-/// Keep the API's SurrealDB session working for the life of the process.
+/// Keep the API's SurrealDB session working until the returned task is aborted.
 ///
 /// Signing in again on the existing client was not enough: after SurrealDB
 /// restarted (or the session otherwise broke) every request kept failing with
@@ -151,7 +166,7 @@ pub async fn connect(config: &Config) -> Result<SharedDb, String> {
 ///
 /// A failed reconnect keeps the old client (if any) and is retried after
 /// `RECONNECT_INTERVAL`.
-pub fn spawn_supervisor(shared: SharedDb, config: Config) {
+pub fn spawn_supervisor(shared: SharedDb, config: Config) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut last_refresh = Instant::now();
         let mut failing = shared.current().is_none();
@@ -196,6 +211,7 @@ pub fn spawn_supervisor(shared: SharedDb, config: Config) {
                 }
                 Err(err) => {
                     failing = true;
+                    shared.connect_failed(&err);
                     tracing::warn!(
                         "SurrealDB reconnect failed: {err}; retrying in {}s",
                         RECONNECT_INTERVAL.as_secs()
@@ -203,7 +219,7 @@ pub fn spawn_supervisor(shared: SharedDb, config: Config) {
                 }
             }
         }
-    });
+    })
 }
 
 /// The supervisor's check: `ping` with the full attempt timeout.

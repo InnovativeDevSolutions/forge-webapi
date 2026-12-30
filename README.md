@@ -38,6 +38,47 @@ cargo run -p forge-api
 
 [Forge Host](https://github.com/InnovativeDevSolutions/forge) can also run the API without Docker: it includes this crate as a library (`forge_api::Server`) and runs it inside its own process.
 
+## Upgrading from SurrealDB 3
+
+The stack uses SurrealDB 4.1.5. Data stored with SurrealDB 3 (Forge v2.0.0 and earlier) has to be converted once. SurrealDB calls this conversion experimental, and SurrealDB 3 can't open the data afterwards, so make a backup first. Until the data is converted, SurrealDB 4 refuses to open it and leaves it unchanged.
+
+1. Stop the Arma server, then stop the stack and copy its data out, before updating anything else:
+
+   ```sh
+   docker compose stop
+   docker compose cp surrealdb:/data ../forge-db-backup
+   ```
+
+2. Check that `../forge-db-backup/forge.db` has files in it. It holds all player data, so keep it private.
+3. Update this folder (`git pull`), then start once with the conversion turned on.
+
+   PowerShell:
+
+   ```powershell
+   $env:SURREAL_EXPERIMENTAL_UPGRADE_FROM_3X = "true"
+   docker compose up -d --build
+   Remove-Item Env:SURREAL_EXPERIMENTAL_UPGRADE_FROM_3X
+   ```
+
+   Linux or macOS:
+
+   ```sh
+   SURREAL_EXPERIMENTAL_UPGRADE_FROM_3X=true docker compose up -d --build
+   ```
+
+4. Check that `http://localhost:8080/health` says `"database":"connected"`. From now on, start the stack as usual.
+
+If SurrealDB keeps restarting, `docker compose logs surrealdb` shows why.
+
+To go back, return this folder to the version you had. `down -v` deletes the converted data, so only run it once you have checked the backup:
+
+```sh
+docker compose down -v
+docker compose create surrealdb
+docker compose cp ../forge-db-backup/. surrealdb:/data
+docker compose up -d --build
+```
+
 ## Configuration
 
 | Variable | Default | Description |

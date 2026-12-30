@@ -22,9 +22,9 @@ const HEALTH_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 ///
 /// Persistence routes answer 503 while there is no client.
 pub async fn health(State(state): State<AppState>) -> Json<Value> {
-    let probe = match state.db.current() {
-        None => Err("not connected".to_string()),
-        Some(db) => db::ping(&db, HEALTH_PROBE_TIMEOUT).await,
+    let probe = match state.db.client() {
+        Err(reason) => Err(reason),
+        Ok(db) => db::ping(&db, HEALTH_PROBE_TIMEOUT).await,
     };
     Json(match probe {
         Ok(()) => json!({ "status": "ok", "database": "connected" }),

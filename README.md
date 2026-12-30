@@ -36,6 +36,8 @@ export SURREAL_PASSWORD=...   # required, no default
 cargo run -p forge-api
 ```
 
+[Forge Host](https://github.com/InnovativeDevSolutions/forge) can also run the API without Docker: it includes this crate as a library (`forge_api::Server`) and runs it inside its own process.
+
 ## Configuration
 
 | Variable | Default | Description |

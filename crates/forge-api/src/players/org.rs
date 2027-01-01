@@ -23,6 +23,7 @@
 //!   orgs — noted as a deliberate relaxation.
 //! - Credit line amounts are rounded to cents (`round_currency`), with a
 //!   10% default interest rate (`DEFAULT_CREDIT_LINE_INTEREST_RATE`).
+//! - `headquarters` is the org's office and its rooms, left out without one.
 //! - `standings` holds the org's standing with each faction (`WEST`,
 //!   `EAST`, `GUER`, `CIV`), clamped to -100..=100 on save.
 //!
@@ -41,8 +42,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::{
-    create_record, db_or_503, delete_by_field, err, load_by_field, round_currency, select_by_field,
-    to_content, update_record_content, ApiResult,
+    create_record, db_err, db_or_503, delete_by_field, err, load_by_field, round_currency,
+    select_by_field, to_content, update_record_content, ApiResult,
 };
 use crate::AppState;
 
@@ -136,6 +137,24 @@ pub struct OrgInviteRecord {
     pub target_name: String,
 }
 
+/// An organization's office: which building and floor it has, and the rooms
+/// bought for it. The game server owns the rules for buying; the API only
+/// stores the result.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrgHeadquarters {
+    /// Location id from the game server's `CfgForgeHeadquarters`.
+    pub site: String,
+    pub floor: i64,
+    /// Room id to level.
+    #[serde(default)]
+    pub upgrades: HashMap<String, i64>,
+    /// Fields a newer game server added. Kept as they are, so a new one does
+    /// not need an API update first.
+    #[serde(flatten)]
+    pub other: HashMap<String, Value>,
+}
+
 /// An organization — the original's `HotOrgRecord`: the durable core
 /// (`Org`: id, owner, name, funds, reputation, credit lines) plus the
 /// hot-only collections (assets, fleet, members, pending invites). The
@@ -161,6 +180,9 @@ pub struct OrgRecord {
     pub standings: HashMap<String, i64>,
     #[serde(default)]
     pub credit_lines: HashMap<String, CreditLineSummary>,
+    /// Missing for an organization without an office.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headquarters: Option<OrgHeadquarters>,
     #[serde(default)]
     pub assets: HashMap<String, HashMap<String, OrgAssetEntry>>,
     #[serde(default)]
@@ -201,6 +223,11 @@ impl OrgRecord {
                 "Invalid organization name '{}' - cannot exceed 100 characters or contain control characters",
                 self.name
             ));
+        }
+        if let Some(headquarters) = &self.headquarters {
+            if headquarters.site.trim().is_empty() {
+                return Err("Headquarters location cannot be empty".to_string());
+            }
         }
         for (uid, credit_line) in &self.credit_lines {
             let resolved_uid = if credit_line.uid.trim().is_empty() {
@@ -289,6 +316,7 @@ async fn load_or_create_default_org(
         reputation: 0,
         standings: HashMap::new(),
         credit_lines: HashMap::new(),
+        headquarters: None,
         assets: HashMap::new(),
         fleet: HashMap::new(),
         members: HashMap::new(),
@@ -367,6 +395,7 @@ pub async fn register_org(
         reputation: 0,
         standings: HashMap::new(),
         credit_lines: HashMap::new(),
+        headquarters: None,
         assets: HashMap::new(),
         fleet: HashMap::new(),
         members: HashMap::new(),
@@ -404,6 +433,28 @@ pub async fn get_org(State(state): State<AppState>, Path(id): Path<String>) -> A
     let db = db_or_503(&state).await?;
     let org = load_org(&db, &id).await?;
     Ok((StatusCode::OK, Json(json!(org))))
+}
+
+/// GET /headquarters — every office in use, so the game server can tell
+/// which floors are free without loading every organization. A game server
+/// also uses this to see whether the API can store offices at all: one that
+/// cannot answers 404.
+pub async fn list_headquarters(State(state): State<AppState>) -> ApiResult {
+    let db = db_or_503(&state).await?;
+    let mut response = db
+        .query(format!(
+            "SELECT orgId, name, headquarters.site AS site, headquarters.floor AS floor \
+             FROM {ORG_TABLE} WHERE headquarters.site"
+        ))
+        .await
+        .map_err(|error| db_err("list headquarters", error))?;
+    let headquarters: Vec<Value> = response
+        .take(0)
+        .map_err(|error| db_err("list headquarters", error))?;
+    Ok((
+        StatusCode::OK,
+        Json(json!({ "headquarters": headquarters })),
+    ))
 }
 
 /// PUT /orgs/{id} — replace the whole organization record (original

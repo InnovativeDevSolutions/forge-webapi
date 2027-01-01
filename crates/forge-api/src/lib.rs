@@ -270,6 +270,7 @@ fn router(state: AppState) -> Router {
         )
         .route("/orgs/{id}/assets", get(players::org::get_assets))
         .route("/orgs/{id}/fleet", get(players::org::get_fleet))
+        .route("/headquarters", get(players::org::list_headquarters))
         .layer(middleware::from_fn(request_timeout))
         .layer(cors::arma_cors_layer())
         .layer(TraceLayer::new_for_http())

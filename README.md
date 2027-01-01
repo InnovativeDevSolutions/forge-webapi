@@ -218,6 +218,7 @@ phone and org data.
 | `DELETE` | `/orgs/{id}/members/{uid}` | Remove a member |
 | `GET` | `/orgs/{id}/assets` | Org assets |
 | `GET` | `/orgs/{id}/fleet` | Org fleet |
+| `GET` | `/headquarters` | Every office in use: org, location and floor |
 
 ## Task completion log
 

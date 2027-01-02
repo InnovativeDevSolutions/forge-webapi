@@ -92,6 +92,17 @@ impl HitPoints {
     }
 }
 
+/// How a stored vehicle looks: its paint and the parts it is fitted with.
+/// Empty for vehicles that were stored before this was saved.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VehicleLook {
+    pub textures: Vec<String>,
+    pub materials: Vec<String>,
+    /// Animation source name to phase.
+    pub components: HashMap<String, f64>,
+}
+
 /// One stored vehicle — the original's `Vehicle`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -104,6 +115,8 @@ pub struct Vehicle {
     pub damage: f64,
     #[serde(default)]
     pub hit_points: HitPoints,
+    #[serde(default)]
+    pub look: VehicleLook,
 }
 
 impl Vehicle {
@@ -477,4 +490,27 @@ pub async fn remove_vgarage_classname(
     list.remove(position);
     let saved = save_vgarage(&db, &vgarage).await?;
     Ok((StatusCode::OK, Json(json!(saved))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vehicle_look_is_kept_and_optional() {
+        let old: Vehicle = serde_json::from_value(json!({
+            "plate": "p1", "classname": "C_Offroad_01_F", "fuel": 1.0, "damage": 0.0
+        }))
+        .unwrap();
+        assert_eq!(old.look, VehicleLook::default());
+
+        let look = json!({
+            "textures": ["a.paa", ""], "materials": [], "components": { "HideDoor1": 1.0 }
+        });
+        let new: Vehicle = serde_json::from_value(json!({
+            "plate": "p2", "classname": "C_Offroad_01_F", "look": look
+        }))
+        .unwrap();
+        assert_eq!(serde_json::to_value(&new).unwrap()["look"], look);
+    }
 }
